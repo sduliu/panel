@@ -911,7 +911,9 @@ onBeforeUnmount(() => {
                                     >{{ monitor.name }}</a
                                 >
                                 <a
-                                    v-if="monitor.type === 'http' && monitor.url"
+                                    v-if="
+                                        monitor.type === 'http' && monitor.url
+                                    "
                                     :href="monitor.url"
                                     target="_blank"
                                     rel="noopener noreferrer"
