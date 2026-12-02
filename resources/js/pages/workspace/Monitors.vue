@@ -910,7 +910,21 @@ onBeforeUnmount(() => {
                                     @click.prevent
                                     >{{ monitor.name }}</a
                                 >
+                                <a
+                                    v-if="monitor.type === 'http' && monitor.url"
+                                    :href="monitor.url"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    :aria-label="
+                                        $t('Open :name', { name: monitor.url })
+                                    "
+                                    :title="monitor.url"
+                                    class="truncate font-ui-mono text-[11.5px]/4 text-fg-secondary underline underline-offset-2 hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2"
+                                    @click.stop
+                                    >{{ address(monitor) }}</a
+                                >
                                 <span
+                                    v-else
                                     class="truncate font-ui-mono text-[11.5px]/4 text-fg-faint"
                                     >{{ address(monitor) }}</span
                                 >
