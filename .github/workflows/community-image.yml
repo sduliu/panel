@@ -1,0 +1,139 @@
+name: Community image with Chinese
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: community-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/sduliu/serveros-panel
+
+jobs:
+  validate:
+    name: Validate workflow and Chinese translations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
+      - name: Check Chinese translations
+        run: python3 scripts/verify-zh-cn-i18n.py
+
+  build:
+    name: Build and check ${{ matrix.arch }}
+    needs: validate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set image metadata
+        id: meta
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          echo "tag=$IMAGE:build-$GITHUB_SHA-$ARCH" >> "$GITHUB_OUTPUT"
+          echo "version=dev-zh-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build community image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/self-hosted/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: ${{ steps.meta.outputs.tag }}
+          build-args: SERVEROS_VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha,scope=community-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=community-${{ matrix.arch }}
+          provenance: false
+          labels: |
+            org.opencontainers.image.title=ServerOS community panel with Chinese
+            org.opencontainers.image.description=Community build from the public ServerOS source, with Simplified Chinese. No commercial panel-ee package.
+            org.opencontainers.image.source=https://github.com/sduliu/panel
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            com.serveros.edition=community
+      - name: Check built image
+        env:
+          IMAGE_TAG: ${{ steps.meta.outputs.tag }}
+        run: bash .github/scripts/smoke-community-image.sh "$IMAGE_TAG"
+      - name: Push checked architecture image
+        env:
+          IMAGE_TAG: ${{ steps.meta.outputs.tag }}
+        run: docker push "$IMAGE_TAG"
+
+  publish:
+    name: Publish multi-architecture image
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish and inspect manifest
+        run: |
+          docker buildx imagetools create \
+            --tag "$IMAGE:zh-main" \
+            --tag "$IMAGE:sha-$GITHUB_SHA" \
+            "$IMAGE:build-$GITHUB_SHA-amd64" \
+            "$IMAGE:build-$GITHUB_SHA-arm64"
+          docker buildx imagetools inspect "$IMAGE:sha-$GITHUB_SHA"
+          docker buildx imagetools inspect "$IMAGE:sha-$GITHUB_SHA" --raw > manifest.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          manifest = json.loads(Path('manifest.json').read_text())
+          actual = {
+              (entry['platform']['os'], entry['platform']['architecture'])
+              for entry in manifest['manifests']
+          }
+          assert actual == {('linux', 'amd64'), ('linux', 'arm64')}, actual
+          print('Both Linux architectures verified.')
+          PY
+          {
+            echo '## ServerOS community image with Simplified Chinese'
+            echo
+            echo "- Source: https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
+            echo "- Moving tag: \`$IMAGE:zh-main\`"
+            echo "- Source-pinned tag: \`$IMAGE:sha-$GITHUB_SHA\`"
+            echo '- Platforms: linux/amd64 and linux/arm64'
+            echo '- Each image passed Chinese, community-edition, frontend and startup checks.'
+          } >> "$GITHUB_STEP_SUMMARY"
