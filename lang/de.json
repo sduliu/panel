@@ -1,4 +1,13 @@
 {
+    "updated website links for": "hat die Website-Links aktualisiert für",
+    "Website links": "Website-Links",
+    "Traffic log group; website links are listed above.": "Gruppe der Zugriffsprotokolle; Website-Links stehen oben.",
+    "Save existing website addresses here. This does not change DNS or proxy settings.": "Speichern Sie hier vorhandene Website-Adressen. DNS- und Proxy-Einstellungen bleiben unverändert.",
+    "One full http:// or https:// address per line, up to 20.": "Eine vollständige http://- oder https://-Adresse pro Zeile, bis zu 20.",
+    "No website links yet": "Noch keine Website-Links",
+    "Edit website links": "Website-Links bearbeiten",
+    "Could not save website links.": "Website-Links konnten nicht gespeichert werden.",
+    "Add website links": "Website-Links hinzufügen",
     ":proxy gets a certificate and sends HTTP to HTTPS, as soon as the domain points here.": ":proxy holt ein Zertifikat und leitet HTTP auf HTTPS um, sobald die Domain hierher zeigt.",
     ":tag at Docker Hub": ":tag auf Docker Hub",
     ":to, updated from :from": ":to, aktualisiert von :from",

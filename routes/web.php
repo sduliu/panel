@@ -500,6 +500,10 @@ Route::domain(Dashboard::host())
         Route::put('machines/{machine}/services/{service}/label', [MachineServiceController::class, 'rename'])
             ->where('service', '[A-Za-z0-9:._@-]+')
             ->name('workspace.machines.services.rename');
+        Route::put('machines/{machine}/services/{service}/links', [MachineServiceController::class, 'updateLinks'])
+            ->where('service', '[A-Za-z0-9:._@-]+')
+            ->middleware('throttle:30,1')
+            ->name('workspace.machines.services.links');
         Route::post('machines/{machine}/services/{service}/actions', [MachineServiceController::class, 'action'])
             ->where('service', '[A-Za-z0-9:._@-]+')
             ->middleware('throttle:30,1')

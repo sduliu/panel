@@ -1,4 +1,13 @@
 {
+    "updated website links for": "के वेबसाइट लिंक अपडेट किए",
+    "Website links": "वेबसाइट लिंक",
+    "Traffic log group; website links are listed above.": "ट्रैफ़िक लॉग समूह; वेबसाइट लिंक ऊपर दिए गए हैं।",
+    "Save existing website addresses here. This does not change DNS or proxy settings.": "यहाँ मौजूदा वेबसाइट पते सहेजें। इससे DNS या प्रॉक्सी सेटिंग नहीं बदलती हैं।",
+    "One full http:// or https:// address per line, up to 20.": "हर पंक्ति में एक पूरा http:// या https:// पता लिखें, अधिकतम 20।",
+    "No website links yet": "अभी कोई वेबसाइट लिंक नहीं है",
+    "Edit website links": "वेबसाइट लिंक संपादित करें",
+    "Could not save website links.": "वेबसाइट लिंक सहेजे नहीं जा सके।",
+    "Add website links": "वेबसाइट लिंक जोड़ें",
     ":proxy gets a certificate and sends HTTP to HTTPS, as soon as the domain points here.": "जैसे ही डोमेन यहाँ पॉइंट करता है, :proxy सर्टिफ़िकेट लेता है और HTTP को HTTPS पर भेजता है।",
     ":tag at Docker Hub": "Docker Hub पर टैग :tag",
     ":to, updated from :from": ":to, :from से अपडेट हुआ",

@@ -1,4 +1,13 @@
 {
+    "updated website links for": "更新了网站链接：",
+    "Website links": "网站链接",
+    "Traffic log group; website links are listed above.": "流量日志分组；网站链接显示在上方。",
+    "Save existing website addresses here. This does not change DNS or proxy settings.": "在这里保存已有的网站地址，不会更改 DNS 或反向代理配置。",
+    "One full http:// or https:// address per line, up to 20.": "每行填写一个完整的 http:// 或 https:// 地址，最多 20 个。",
+    "No website links yet": "尚未添加网站链接",
+    "Edit website links": "编辑网站链接",
+    "Could not save website links.": "无法保存网站链接。",
+    "Add website links": "添加网站链接",
     ":proxy gets a certificate and sends HTTP to HTTPS, as soon as the domain points here.": "域名指向这里后，:proxy 会申请证书并把 HTTP 转到 HTTPS。",
     ":tag at Docker Hub": "Docker Hub 上的 :tag",
     ":to, updated from :from": ":to，从 :from 更新",

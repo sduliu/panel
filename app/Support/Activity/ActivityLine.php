@@ -55,6 +55,7 @@ final class ActivityLine
             'service.logs_mute' => $set('stopped keeping logs from'),
             'service.logs_unmute' => $set('started keeping logs from'),
             'service.rename' => $set('renamed a service to', isset($meta['from']) ? $t('(was :name)', ['name' => $meta['from']]) : null),
+            'service.links' => $set('updated website links for'),
             'service.remove' => $set('removed', ($meta['deleted_data'] ?? false) ? 'and deleted its data' : null, 'bad'),
             'console.command' => match ($meta['write'] ?? null) {
                 true => $set('ran a query that can change data in', null, 'warn'),
