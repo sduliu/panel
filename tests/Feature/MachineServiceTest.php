@@ -150,6 +150,55 @@ test('viewers can look but not act', function () {
     $this->actingAs($viewer)->postJson($url.'docker:abc123def456/actions', ['action' => 'stop'])->assertForbidden();
 });
 
+test('website links save full addresses without changing services or unrelated links', function () {
+    [$workspace, $machine, $url] = serviceMachine();
+    $machine->forceFill(['service_links' => ['systemd:nginx.service' => ['https://nginx.example.com/']]])->save();
+    $inventory = $machine->inventory;
+    $urls = ['https://site.example.com:8444/admin?tab=one#status', 'http://internal.example.com/path'];
+
+    $this->actingAs($workspace->owner)->putJson($url.'docker:abc123def456/links', ['urls' => [...$urls, $urls[0]]])
+        ->assertOk()->assertExactJson(['urls' => $urls]);
+    $this->get($url.'docker:abc123def456')->assertInertia(fn (Assert $page) => $page->where('websiteLinks', $urls)->etc());
+    expect($machine->fresh()->inventory)->toBe($inventory);
+    expect($machine->fresh()->service_links['systemd:nginx.service'])->toBe(['https://nginx.example.com/']);
+    expect(DaemonJob::query()->count())->toBe(0);
+
+    $this->putJson($url.'docker:abc123def456/links', ['urls' => []])->assertOk()->assertExactJson(['urls' => []]);
+    expect($machine->fresh()->service_links)->toBe(['systemd:nginx.service' => ['https://nginx.example.com/']]);
+});
+
+test('website links follow the stable container name after recreation', function () {
+    [$workspace, $machine, $url] = serviceMachine();
+    $urls = ['https://cache.example.com/'];
+    $this->actingAs($workspace->owner)->putJson($url.'docker:abc123def456/links', ['urls' => $urls])->assertOk();
+    $inventory = $machine->inventory;
+    $inventory['services'][0]['key'] = 'docker:new123';
+    $machine->forceFill(['inventory' => $inventory])->save();
+    $this->get($url.'docker:new123')->assertInertia(fn (Assert $page) => $page->where('websiteLinks', $urls)->etc());
+});
+
+test('website links reject unsafe schemes and excessive input', function () {
+    [$workspace, , $url] = serviceMachine();
+    $this->actingAs($workspace->owner);
+    foreach (['javascript:alert(1)', 'data:text/html,hello', 'ftp://files.example.com', '//example.com', 'example.com'] as $invalid) {
+        $this->putJson($url.'docker:abc123def456/links', ['urls' => [$invalid]])->assertUnprocessable()->assertJsonValidationErrors('urls.0');
+    }
+    $this->putJson($url.'docker:abc123def456/links', ['urls' => array_fill(0, 21, 'https://example.com')])->assertUnprocessable();
+    $this->putJson($url.'docker:abc123def456/links', ['urls' => ['https://example.com/'.str_repeat('a', 2048)]])->assertUnprocessable();
+    $this->putJson($url.'docker:abc123def456/links', [])->assertUnprocessable();
+});
+
+test('website link editing requires machine management in the matching workspace', function () {
+    [$workspace, $machine, $url] = serviceMachine();
+    $viewer = User::factory()->create();
+    $workspace->members()->attach($viewer, ['role' => 'viewer']);
+    $this->actingAs($viewer)->putJson($url.'docker:abc123def456/links', ['urls' => ['https://example.com']])->assertForbidden();
+    $this->actingAs($workspace->owner)->putJson($url.'docker:missing/links', ['urls' => []])->assertNotFound();
+    $other = Workspace::factory()->create();
+    $this->actingAs($other->owner)->putJson($other->url().'/machines/'.$machine->id.'/services/docker:abc123def456/links', ['urls' => []])->assertNotFound();
+    expect($machine->fresh()->service_links)->toBeNull();
+});
+
 function withTwoFactor(User $user): void
 {
     $user->forceFill(['two_factor_secret' => encrypt('secret'), 'two_factor_confirmed_at' => now()])->save();

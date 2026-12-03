@@ -140,6 +140,7 @@ const props = defineProps<{
     database: { engine: 'postgres' | 'mysql' } | null;
     clone: { unavailable: string | null; name: string; port: number } | null;
     links: string[];
+    websiteLinks: string[];
     range: string;
     history: UsagePoint[];
     jobs: ServiceJob[];
@@ -1742,6 +1743,8 @@ onBeforeUnmount(() => {
                     :machine-memory="machine.facts?.memory_bytes ?? null"
                 />
                 <ServiceDomain
+                    :service-key="service.key"
+                    :website-links="websiteLinks"
                     :app="app"
                     :sites="siteTraffic?.sites"
                     :serves="siteTraffic?.role === 'server'"
