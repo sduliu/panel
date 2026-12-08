@@ -351,16 +351,46 @@ random() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 sed_in() { sed "$1" "$2" > "$2.new" && cat "$2.new" > "$2" && rm -f "$2.new"; }
 
 install_env_backup=""
-if [ -f .env ]; then
-    install_env_backup="$(mktemp .env.install-backup.XXXXXX)"
-    cp -p .env "$install_env_backup"
-fi
+install_compose_tmp=""
+cleanup_install_temp() {
+    [ -z "$install_compose_tmp" ] || rm -f "$install_compose_tmp"
+}
+install_compose_is_committed() {
+    # mv is atomic: if the temporary name is gone, the target compose is committed.
+    [ -n "$install_compose_tmp" ] || return 1
+    [ ! -e "$install_compose_tmp" ] || return 1
+    [ -n "${image_compose:-}" ] || return 1
+    [ -f compose.yaml ] || return 1
+    printf '%s\n' "$image_compose" | cmp -s - compose.yaml
+}
 restore_install_env() {
+    if install_compose_is_committed; then
+        # Once compose has committed, rolling back only .env would separate the pair.
+        [ -z "$install_env_backup" ] || rm -f "$install_env_backup"
+        install_env_backup=""
+        return 0
+    fi
+    cleanup_install_temp
     if [ -n "$install_env_backup" ] && [ -f "$install_env_backup" ]; then
-        mv -f "$install_env_backup" .env
+        mv -f "$install_env_backup" .env || warn "couldn't restore the original .env backup at $install_env_backup"
     fi
 }
+install_interrupted() {
+    trap - EXIT
+    restore_install_env
+    exit "$1"
+}
 trap restore_install_env EXIT
+trap 'install_interrupted 130' INT
+trap 'install_interrupted 143' TERM
+if [ -f .env ]; then
+    backup_tmp="$(mktemp .env.install-backup.XXXXXX)" || fail "couldn't make a temporary .env backup."
+    if ! cp -p .env "$backup_tmp"; then
+        rm -f "$backup_tmp"
+        fail "couldn't back up the existing .env before installing."
+    fi
+    install_env_backup="$backup_tmp"
+fi
 
 if [ ! -f .env ]; then
     say "Writing $DIR/.env"
@@ -413,9 +443,7 @@ IMAGE="$(grep -E '^SERVEROS_IMAGE=' .env | tail -n1 | cut -d= -f2-)"
 set_env() {
     local rest
     rest="$(grep -vE "^$1=" .env || true)"
-    umask 077
-    printf '%s\n%s=%s\n' "$rest" "$1" "$2" > .env.new && mv .env.new .env
-    umask 022
+    cp -p .env .env.new && printf '%s\n%s=%s\n' "$rest" "$1" "$2" > .env.new && mv .env.new .env
 }
 
 env_value() {
@@ -478,18 +506,21 @@ ensure_split_port_compatible() {
             fail "$port_key is already combined as $port, but $bind_key is $bind. Use one form, or make the addresses match."
         fi
         if [ "$supports" = 1 ]; then
-            set_env "$bind_key" "$host"
-            set_env "$port_key" "$port_number"
+            set_env "$bind_key" "$host" || return
+            set_env "$port_key" "$port_number" || return
         else
-            set_env "$port_key" "$(combine_host_port "$host" "$port_number")"
-            [ -z "$bind" ] || set_env "$bind_key" ''
+            set_env "$port_key" "$(combine_host_port "$host" "$port_number")" || return
+            if [ -n "$bind" ]; then
+                set_env "$bind_key" '' || return
+            fi
         fi
     elif [ -n "$bind" ] && [ "$supports" != 1 ]; then
         [ -n "$port" ] || port="$default_port"
         printf '%s' "$port" | grep -qE '^[0-9]+$' || fail "$port_key must be a number when $bind_key is set with this image."
-        set_env "$port_key" "$(combine_host_port "$bind" "$port")"
-        set_env "$bind_key" ''
+        set_env "$port_key" "$(combine_host_port "$bind" "$port")" || return
+        set_env "$bind_key" '' || return
     fi
+    return 0
 }
 
 ensure_gateway_port_compatible() {
@@ -506,13 +537,14 @@ ensure_gateway_port_compatible() {
         if [ -n "$bind" ] && [ "$(host_key "$bind")" != "$(host_key "$host")" ]; then
             fail "GATEWAY_PORT is combined as $port, but GATEWAY_BIND is $bind. Use one form, or make the addresses match."
         fi
-        set_env GATEWAY_BIND "$host"
-        set_env GATEWAY_PORT "$port_number"
+        set_env GATEWAY_BIND "$host" || return
+        set_env GATEWAY_PORT "$port_number" || return
     elif [ -n "$bind" ] && [ "$supports" != 1 ]; then
         fail "this image does not support GATEWAY_BIND. Use a newer image, or remove GATEWAY_BIND instead of exposing the gateway on all interfaces."
     elif [ -n "$port" ] && ! printf '%s' "$port" | grep -qE '^[0-9]+$'; then
         fail "GATEWAY_PORT must be a number. Use [IPv6]:PORT bracket syntax, or better GATEWAY_BIND with a numeric GATEWAY_PORT."
     fi
+    return 0
 }
 
 adapt_port_config() {
@@ -520,25 +552,36 @@ adapt_port_config() {
     printf '%s' "$image_compose" | grep -q 'HTTP_BIND:+' && http_bind=1
     printf '%s' "$image_compose" | grep -q 'HTTPS_BIND:+' && https_bind=1
     printf '%s' "$image_compose" | grep -q 'GATEWAY_BIND:+' && gateway_bind=1
-    ensure_split_port_compatible HTTP_PORT HTTP_BIND 80 "$http_bind"
-    ensure_split_port_compatible HTTPS_PORT HTTPS_BIND 443 "$https_bind"
-    ensure_gateway_port_compatible "$gateway_bind"
+    ensure_split_port_compatible HTTP_PORT HTTP_BIND 80 "$http_bind" || return
+    ensure_split_port_compatible HTTPS_PORT HTTPS_BIND 443 "$https_bind" || return
+    ensure_gateway_port_compatible "$gateway_bind" || return
+    return 0
 }
 
 
 stage_port_adaptation() {
     # Test every port change on a copy, then commit it atomically only after all pass.
     local image_compose="$1" stage_dir status=0
-    stage_dir="$(mktemp -d .env-adapt.XXXXXX)"
-    cp -p .env "$stage_dir/.env"
-    (cd "$stage_dir" && adapt_port_config "$image_compose") || status=$?
-    if [ "$status" -eq 0 ]; then
-        mv -f "$stage_dir/.env" .env
+    stage_dir="$(mktemp -d .env-adapt.XXXXXX)" || {
+        [ -z "$stage_dir" ] || rm -rf "$stage_dir"
+        return 1
+    }
+    [ -n "$stage_dir" ] || return 1
+    if ! cp -p .env "$stage_dir/.env"; then
         rm -rf "$stage_dir"
-    else
-        rm -rf "$stage_dir"
+        return 1
     fi
-    return "$status"
+    (cd "$stage_dir" && adapt_port_config "$image_compose") || status=$?
+    if [ "$status" -ne 0 ]; then
+        rm -rf "$stage_dir"
+        return "$status"
+    fi
+    if ! mv -f "$stage_dir/.env" .env; then
+        rm -rf "$stage_dir"
+        return 1
+    fi
+    rm -rf "$stage_dir"
+    return 0
 }
 
 
@@ -582,21 +625,18 @@ if ! docker pull "$IMAGE"; then
     warn "couldn't pull $IMAGE: using the one already here."
 fi
 # The compose file and the serveros-panel command come from the image, so
-# they always match the version that runs.
+# they always match the version that runs. Read every image file needed for
+# configuration before committing either .env or compose.yaml.
 image_compose="$(docker run --rm --entrypoint cat "$IMAGE" /app/docker/self-hosted/compose.yaml)"
+image_caddy="$(docker run --rm --entrypoint cat "$IMAGE" /app/docker/self-hosted/Caddyfile 2>/dev/null || true)"
 # An image from before tunnels (1.1.0 and older) has no cloudflared and can't
 # serve the panel to one, so it would only fail to start.
 if [ "$TUNNEL" = 1 ] && ! printf '%s' "$image_compose" | grep -q cloudflared; then
     fail "$IMAGE doesn't support Cloudflare Tunnels (1.2.0 and later do). Run the script again with --version=1.2.0, or a newer one."
 fi
 if ! stage_port_adaptation "$image_compose"; then
-    fail "the selected image is not compatible with the configured port bindings; no install files were changed."
+    fail "the selected image is not compatible with the configured port bindings. The install was not started."
 fi
-if [ -n "$install_env_backup" ]; then
-    rm -f "$install_env_backup"
-    install_env_backup=""
-fi
-image_caddy="$(docker run --rm --entrypoint cat "$IMAGE" /app/docker/self-hosted/Caddyfile 2>/dev/null || true)"
 TUNNEL_ORIGIN=http://web:80
 printf '%s' "$image_caddy" | grep -q 'http://:8080' && TUNNEL_ORIGIN=http://web:8080
 if [ "$TUNNEL" = 1 ]; then
@@ -614,7 +654,30 @@ if [ "$TUNNEL" = 1 ]; then
         set_env HTTPS_PORT 127.0.0.1:18443
     fi
 fi
-printf '%s\n' "$image_compose" > compose.yaml
+# Only a compose file that gives Redis the password can have one. Add it
+# before the compose commit, so the committed files never disagree.
+if printf '%s' "$image_compose" | grep -q requirepass && ! grep -q '^REDIS_PASSWORD=.' .env; then
+    sed_in '/^REDIS_PASSWORD=/d' .env
+    printf 'REDIS_PASSWORD=%s\n' "$(random 24)" >> .env
+fi
+install_compose_tmp="$(mktemp .compose.yaml.XXXXXX)" || fail "couldn't make a temporary compose file."
+if [ -f compose.yaml ] && ! cp -p compose.yaml "$install_compose_tmp"; then
+    fail "couldn't prepare the replacement compose file."
+fi
+if ! printf '%s\n' "$image_compose" > "$install_compose_tmp"; then
+    fail "couldn't write the temporary compose file."
+fi
+if ! mv -f "$install_compose_tmp" compose.yaml; then
+    fail "couldn't replace compose.yaml."
+fi
+# .env and compose.yaml now match the target image. Keep the backup only until
+# this point: rolling back .env after the compose commit would separate them.
+if [ -n "$install_env_backup" ]; then
+    committed_env_backup="$install_env_backup"
+    install_env_backup=""
+    rm -f "$committed_env_backup" || warn "couldn't remove the temporary .env backup at $committed_env_backup"
+fi
+install_compose_tmp=""
 # The serveros-panel command, on the PATH when this user may write there.
 PANEL_BIN=/usr/local/bin/serveros-panel
 if [ "$LOCAL" = 1 ] && ! { [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; }; then
@@ -622,11 +685,6 @@ if [ "$LOCAL" = 1 ] && ! { [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; }; th
 fi
 docker run --rm --entrypoint cat "$IMAGE" /app/docker/self-hosted/serveros-panel > "$PANEL_BIN"
 chmod 755 "$PANEL_BIN"
-# Only a compose file that gives Redis the password can have one.
-if grep -q requirepass compose.yaml && ! grep -q '^REDIS_PASSWORD=.' .env; then
-    sed_in '/^REDIS_PASSWORD=/d' .env
-    printf 'REDIS_PASSWORD=%s\n' "$(random 24)" >> .env
-fi
 
 say "Starting ServerOS"
 docker compose up -d --remove-orphans

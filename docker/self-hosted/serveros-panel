@@ -124,18 +124,21 @@ ensure_split_port_compatible() {
             fail "$port_key is already combined as $port, but $bind_key is $bind. Use one form, or make the addresses match."
         fi
         if [ "$supports" = 1 ]; then
-            set_env "$bind_key" "$host"
-            set_env "$port_key" "$port_number"
+            set_env "$bind_key" "$host" || return
+            set_env "$port_key" "$port_number" || return
         else
-            set_env "$port_key" "$(combine_host_port "$host" "$port_number")"
-            [ -z "$bind" ] || set_env "$bind_key" ''
+            set_env "$port_key" "$(combine_host_port "$host" "$port_number")" || return
+            if [ -n "$bind" ]; then
+                set_env "$bind_key" '' || return
+            fi
         fi
     elif [ -n "$bind" ] && [ "$supports" != 1 ]; then
         [ -n "$port" ] || port="$default_port"
         printf '%s' "$port" | grep -qE '^[0-9]+$' || fail "$port_key must be a number when $bind_key is set with this image."
-        set_env "$port_key" "$(combine_host_port "$bind" "$port")"
-        set_env "$bind_key" ''
+        set_env "$port_key" "$(combine_host_port "$bind" "$port")" || return
+        set_env "$bind_key" '' || return
     fi
+    return 0
 }
 
 ensure_gateway_port_compatible() {
@@ -152,13 +155,14 @@ ensure_gateway_port_compatible() {
         if [ -n "$bind" ] && [ "$(host_key "$bind")" != "$(host_key "$host")" ]; then
             fail "GATEWAY_PORT is combined as $port, but GATEWAY_BIND is $bind. Use one form, or make the addresses match."
         fi
-        set_env GATEWAY_BIND "$host"
-        set_env GATEWAY_PORT "$port_number"
+        set_env GATEWAY_BIND "$host" || return
+        set_env GATEWAY_PORT "$port_number" || return
     elif [ -n "$bind" ] && [ "$supports" != 1 ]; then
         fail "this image does not support GATEWAY_BIND. Use a newer image, or remove GATEWAY_BIND instead of exposing the gateway on all interfaces."
     elif [ -n "$port" ] && ! printf '%s' "$port" | grep -qE '^[0-9]+$'; then
         fail "GATEWAY_PORT must be a number. Use [IPv6]:PORT bracket syntax, or better GATEWAY_BIND with a numeric GATEWAY_PORT."
     fi
+    return 0
 }
 
 adapt_port_config() {
@@ -166,25 +170,36 @@ adapt_port_config() {
     printf '%s' "$image_compose" | grep -q 'HTTP_BIND:+' && http_bind=1
     printf '%s' "$image_compose" | grep -q 'HTTPS_BIND:+' && https_bind=1
     printf '%s' "$image_compose" | grep -q 'GATEWAY_BIND:+' && gateway_bind=1
-    ensure_split_port_compatible HTTP_PORT HTTP_BIND 80 "$http_bind"
-    ensure_split_port_compatible HTTPS_PORT HTTPS_BIND 443 "$https_bind"
-    ensure_gateway_port_compatible "$gateway_bind"
+    ensure_split_port_compatible HTTP_PORT HTTP_BIND 80 "$http_bind" || return
+    ensure_split_port_compatible HTTPS_PORT HTTPS_BIND 443 "$https_bind" || return
+    ensure_gateway_port_compatible "$gateway_bind" || return
+    return 0
 }
 
 
 stage_port_adaptation() {
     # Test every port change on a copy, then commit it atomically only after all pass.
     local image_compose="$1" stage_dir status=0
-    stage_dir="$(mktemp -d .env-adapt.XXXXXX)"
-    cp -p .env "$stage_dir/.env"
-    (cd "$stage_dir" && adapt_port_config "$image_compose") || status=$?
-    if [ "$status" -eq 0 ]; then
-        mv -f "$stage_dir/.env" .env
+    stage_dir="$(mktemp -d .env-adapt.XXXXXX)" || {
+        [ -z "$stage_dir" ] || rm -rf "$stage_dir"
+        return 1
+    }
+    [ -n "$stage_dir" ] || return 1
+    if ! cp -p .env "$stage_dir/.env"; then
         rm -rf "$stage_dir"
-    else
-        rm -rf "$stage_dir"
+        return 1
     fi
-    return "$status"
+    (cd "$stage_dir" && adapt_port_config "$image_compose") || status=$?
+    if [ "$status" -ne 0 ]; then
+        rm -rf "$stage_dir"
+        return "$status"
+    fi
+    if ! mv -f "$stage_dir/.env" .env; then
+        rm -rf "$stage_dir"
+        return 1
+    fi
+    rm -rf "$stage_dir"
+    return 0
 }
 
 
