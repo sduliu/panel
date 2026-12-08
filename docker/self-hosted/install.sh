@@ -295,7 +295,8 @@ docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 isn't installe
 ! command -v systemctl >/dev/null 2>&1 || [ "$(id -u)" -ne 0 ] || systemctl enable --now docker >/dev/null 2>&1 || true
 
 # Ports another program already holds. HTTP_PORT, HTTPS_PORT and
-# GATEWAY_PORT move them, for a local panel next to another web server.
+# GATEWAY_PORT move them, for a local panel next to another web server;
+# HTTP_BIND, HTTPS_BIND and GATEWAY_BIND choose the address they listen on.
 if [ ! -f "$DIR/compose.yaml" ]; then
     # Behind a tunnel the panel only listens on this server, on 18080 and 18443.
     ports="${HTTP_PORT:-80} ${HTTPS_PORT:-443} ${GATEWAY_PORT:-8443}"
@@ -404,6 +405,32 @@ set_env() {
     printf '%s\n%s=%s\n' "$rest" "$1" "$2" > .env.new && mv .env.new .env
     umask 022
 }
+
+normalize_port_env() {
+    # Older tunnel installs stored HOST:PORT in *_PORT. Split that form in
+    # this process so the separated *_BIND variables stay backwards compatible.
+    local port_key="$1" bind_key="$2" value port bind current_bind
+    value="$(grep -E "^${port_key}=" .env 2>/dev/null | tail -n1 | cut -d= -f2- || true)"
+    case "$value" in
+        *:*)
+            port="${value##*:}"
+            bind="${value%:*}"
+            printf '%s' "$port" | grep -qE '^[0-9]+$' || return 0
+            case "$bind" in *:*) return 0 ;; esac
+            export "$port_key=$port"
+            eval "current_bind=\${$bind_key:-}"
+            if [ -z "$current_bind" ] && ! grep -qE "^${bind_key}=" .env; then
+                export "$bind_key=$bind"
+            fi
+            ;;
+    esac
+}
+
+normalize_port_bindings() {
+    normalize_port_env HTTP_PORT HTTP_BIND
+    normalize_port_env HTTPS_PORT HTTPS_BIND
+    normalize_port_env GATEWAY_PORT GATEWAY_BIND
+}
 if [ "$TUNNEL" = 1 ]; then
     # cloudflared (COMPOSE_PROFILES=tunnel) carries the panel's traffic, so the
     # panel only listens on this server. The gateway reaches the panel inside
@@ -413,8 +440,10 @@ if [ "$TUNNEL" = 1 ]; then
     set_env CLOUDFLARE_TUNNEL_TOKEN "$TUNNEL_TOKEN"
     set_env SERVEROS_GATEWAY_HOST "$GATEWAY_HOST"
     set_env COMPOSE_PROFILES tunnel
-    set_env HTTP_PORT 127.0.0.1:18080
-    set_env HTTPS_PORT 127.0.0.1:18443
+    set_env HTTP_BIND 127.0.0.1
+    set_env HTTP_PORT 18080
+    set_env HTTPS_BIND 127.0.0.1
+    set_env HTTPS_PORT 18443
     set_env CADDY_GLOBAL_OPTIONS local_certs
     set_env GATEWAY_PANEL_CA /gateway/panel-ca.crt
 fi
@@ -437,6 +466,8 @@ if [ "$LOCAL" = 1 ]; then
     done
 fi
 grep -q '^DAEMON_RELEASE_PUBKEY=' .env || printf 'DAEMON_RELEASE_PUBKEY=%s\n' "5245716675785d7bf5dc36d783fa5c690c705da4d542082f398e3e79543d06f8" >> .env
+
+normalize_port_bindings
 
 say "Pulling $IMAGE"
 if ! docker pull "$IMAGE"; then
@@ -560,7 +591,7 @@ cat <<EOF
 $(if [ "$TUNNEL" = 1 ]; then cat <<TUNNEL_EOF
   In Cloudflare (Networking > Tunnels > your tunnel > Routes), add a
   published application for this name, with the service URL
-  http://web:80:
+  http://web:8080:
 
       $DOMAIN
 

@@ -52,6 +52,46 @@ set_env() {
     fi
 }
 
+image_tag() {
+    local current
+    current="$(image)"
+    case "${current##*/}" in
+        *:*) printf '%s' "${current##*:}" ;;
+    esac
+}
+
+semver_tag() {
+    printf '%s' "$1" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+}
+
+normalize_port_env() {
+    # Older tunnel installs stored HOST:PORT in *_PORT. Split that form in
+    # this process so the separated *_BIND variables stay backwards compatible.
+    local port_key="$1" bind_key="$2" value port bind current_bind
+    value="$(grep -E "^${port_key}=" .env 2>/dev/null | tail -n1 | cut -d= -f2- || true)"
+    case "$value" in
+        *:*)
+            port="${value##*:}"
+            bind="${value%:*}"
+            printf '%s' "$port" | grep -qE '^[0-9]+$' || return 0
+            case "$bind" in *:*) return 0 ;; esac
+            export "$port_key=$port"
+            eval "current_bind=\${$bind_key:-}"
+            if [ -z "$current_bind" ] && ! grep -qE "^${bind_key}=" .env; then
+                export "$bind_key=$bind"
+            fi
+            ;;
+    esac
+}
+
+normalize_port_bindings() {
+    normalize_port_env HTTP_PORT HTTP_BIND
+    normalize_port_env HTTPS_PORT HTTPS_BIND
+    normalize_port_env GATEWAY_PORT GATEWAY_BIND
+}
+
+normalize_port_bindings
+
 wait_healthy() {
     local tries=0
     until compose exec -T web curl -fsS http://127.0.0.1:8081/up >/dev/null 2>&1; do
@@ -210,15 +250,33 @@ updater() {
 }
 
 upgrade() {
-    local version="${1:-}" current
+    local version="${1:-}" current target tag candidate
+    current="$(image)"
+    target="$current"
     if [ -n "$version" ]; then
-        current="$(image)"
-        set_env SERVEROS_IMAGE "${current%:*}:${version#v}"
+        candidate="${current%:*}:${version#v}"
+        tag="$(image_tag)"
+        if [ -n "$tag" ] && [ "$tag" != latest ] && ! semver_tag "$tag" && ! docker manifest inspect "$candidate" >/dev/null 2>&1; then
+            say "No $candidate yet; pulling the latest $current instead. The update finishes only when that image carries $version."
+        else
+            target="$candidate"
+        fi
     fi
     say "Backing up first"
     backup quiet
-    say "Pulling $(image)"
+    if [ "$target" != "$current" ]; then
+        export SERVEROS_IMAGE="$target"
+    fi
+    say "Pulling $target"
     compose pull
+    if [ -n "$version" ]; then
+        local pulled
+        pulled="$(docker run --rm --entrypoint cat "$target" /app/VERSION 2>/dev/null || true)"
+        [ "$pulled" = "${version#v}" ] || fail "$target carries $pulled, not ${version#v}. Build or publish that image first; nothing was restarted."
+    fi
+    if [ "$target" != "$current" ]; then
+        set_env SERVEROS_IMAGE "$target"
+    fi
     # The compose file and this script come with the image, so they match it.
     docker run --rm --entrypoint cat "$(image)" /app/docker/self-hosted/compose.yaml > compose.yaml.new && mv compose.yaml.new compose.yaml
     docker run --rm --entrypoint cat "$(image)" /app/docker/self-hosted/serveros-panel > /usr/local/bin/serveros-panel.new \

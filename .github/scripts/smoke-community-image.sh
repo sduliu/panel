@@ -2,8 +2,17 @@
 set -euo pipefail
 
 image="${1:?Pass the locally built image tag}"
+expected_version="${2:-}"
 
 # This only starts disposable containers on the GitHub runner.
+if [ -n "$expected_version" ]; then
+  actual_version="$(docker run --rm --entrypoint cat "$image" /app/VERSION)"
+  [ "$actual_version" = "$expected_version" ] || {
+    echo "VERSION mismatch: $actual_version != $expected_version" >&2
+    exit 1
+  }
+fi
+
 docker run --rm -i --entrypoint php "$image" <<'PHP'
 <?php
 $translations = json_decode(file_get_contents('/app/lang/zh-CN.json'), true, 512, JSON_THROW_ON_ERROR);

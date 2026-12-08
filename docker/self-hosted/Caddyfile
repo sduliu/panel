@@ -51,6 +51,13 @@ http:// {
 	import http-{$SERVEROS_HTTP:redirect}
 }
 
+# Inside the Compose network only: the gateway and cloudflared reach the panel
+# here without depending on the panel's public certificate. Compose does not
+# publish this port on the host.
+http://:8080 {
+	import panel
+}
+
 # Only from inside this container: the certificate check above and the
 # health check.
 http://127.0.0.1:8081 {

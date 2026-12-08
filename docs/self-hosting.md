@@ -195,7 +195,7 @@ Machines are the exception. They connect to the gateway with their own certifica
 
     There's no `--email` to give: Let's Encrypt isn't used.
 
-4. In the tunnel's Routes, add a published application for `panel.example.com` with the service URL `http://web:80`. Cloudflare adds its DNS record. Check the full hostname before you save: a route on the bare domain takes over whatever that domain serves now.
+4. In the tunnel's Routes, add a published application for `panel.example.com` with the service URL `http://web:8080`. Cloudflare adds its DNS record. Check the full hostname before you save: a route on the bare domain takes over whatever that domain serves now.
 
 Then open `https://panel.example.com` and set it up as usual. The address step checks the tunnel and the gateway's name.
 
@@ -207,7 +207,8 @@ The script adds this to `/opt/serveros/.env`:
 | `CLOUDFLARE_TUNNEL_TOKEN`                              | The tunnel's token, for the `cloudflared` container.                                    |
 | `COMPOSE_PROFILES=tunnel`                              | Starts the `cloudflared` container.                                                     |
 | `SERVEROS_GATEWAY_HOST`                                | Where machines connect, and the name on the gateway's certificate.                      |
-| `HTTP_PORT`, `HTTPS_PORT`                              | `127.0.0.1:18080` and `127.0.0.1:18443`: the panel only listens on the server itself.   |
+| `HTTP_BIND`, `HTTPS_BIND`                              | `127.0.0.1`: the panel only listens on the server itself.                               |
+| `HTTP_PORT`, `HTTPS_PORT`                              | `18080` and `18443`: the panel's loopback ports behind the tunnel.                      |
 | `CADDY_GLOBAL_OPTIONS=local_certs`, `GATEWAY_PANEL_CA` | The gateway reaches the panel inside Docker with Caddy's own certificate.               |
 
 Three things to know:

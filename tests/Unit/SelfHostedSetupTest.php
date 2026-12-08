@@ -71,3 +71,36 @@ test('the panel command moves an install to another domain', function () {
         ->toContain('serveros-panel domain <name> [email]')
         ->and(selfHostedFile('docs/self-hosting.md'))->toContain('serveros-panel domain panel.example.com you@example.com');
 });
+
+test('the panel services reap child processes and scheduler health is observable', function () {
+    $compose = Yaml::parse(selfHostedFile('docker/self-hosted/compose.yaml'));
+
+    expect($compose['x-panel']['init'])->toBeTrue()
+        ->and($compose['services']['gateway']['init'])->toBeTrue()
+        ->and($compose['services']['scheduler']['healthcheck']['test'])->toContain('/app/docker/self-hosted/scheduler-healthcheck.php')
+        ->and(selfHostedFile('docker/self-hosted/scheduler-healthcheck.php'))->toContain('system:scheduler-heartbeat')
+        ->and(selfHostedFile('docker/self-hosted/compose.yaml'))->toContain("DAEMON_COMMANDS_ENABLED: '\${DAEMON_COMMANDS_ENABLED:-false}'");
+});
+
+test('self-hosted ports bind through variables while internal panel traffic uses plain HTTP', function () {
+    $compose = Yaml::parse(selfHostedFile('docker/self-hosted/compose.yaml'));
+
+    expect($compose['services']['web']['ports'][0])->toBe('${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-80}:80')
+        ->and($compose['services']['gateway']['ports'][0])->toBe('${GATEWAY_BIND:-0.0.0.0}:${GATEWAY_PORT:-8443}:8443')
+        ->and($compose['services']['gateway']['environment']['GATEWAY_PANEL_URL'])->toBe('${GATEWAY_PANEL_URL:-http://web:8080}')
+        ->and(selfHostedFile('docker/self-hosted/Caddyfile'))->toContain("http://:8080 {
+	import panel
+}")
+        ->and(selfHostedFile('docker/self-hosted/install.sh'))->toContain('normalize_port_bindings')
+        ->and(selfHostedFile('docker/self-hosted/serveros-panel'))->toContain('normalize_port_bindings');
+});
+
+test('community images carry their upstream version so the panel updater can use them', function () {
+    $workflow = selfHostedFile('.github/workflows/community-image.yml');
+
+    expect($workflow)->toContain('upstream_version:')
+        ->toContain('--tag "$IMAGE:${{ inputs.upstream_version }}"')
+        ->and(selfHostedFile('.github/scripts/smoke-community-image.sh'))->toContain('VERSION mismatch')
+        ->and(selfHostedFile('docker/self-hosted/serveros-panel'))->toContain('docker manifest inspect "$candidate"')
+        ->toContain('carries $pulled, not ${version#v}');
+});
