@@ -350,6 +350,18 @@ random() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 # sed -i, the same on Linux and macOS, keeping the file's permissions.
 sed_in() { sed "$1" "$2" > "$2.new" && cat "$2.new" > "$2" && rm -f "$2.new"; }
 
+install_env_backup=""
+if [ -f .env ]; then
+    install_env_backup="$(mktemp .env.install-backup.XXXXXX)"
+    cp -p .env "$install_env_backup"
+fi
+restore_install_env() {
+    if [ -n "$install_env_backup" ] && [ -f "$install_env_backup" ]; then
+        mv -f "$install_env_backup" .env
+    fi
+}
+trap restore_install_env EXIT
+
 if [ ! -f .env ]; then
     say "Writing $DIR/.env"
     umask 077
@@ -407,12 +419,14 @@ set_env() {
 }
 
 env_value() {
-    # Read one dotenv value, without outer single or double quotes.
+    # Read one dotenv value, honoring outer quotes and trailing comments.
     local value
     value="$(grep -E "^$1=" .env 2>/dev/null | tail -n1 | cut -d= -f2- || true)"
+    value="$(printf '%s' "$value" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
     case "$value" in
-        \"*\") value="${value#\"}"; value="${value%\"}" ;;
-        \'*\') value="${value#\'}"; value="${value%\'}" ;;
+        \"*) value="${value#\"}"; value="${value%%\"*}" ;;
+        \'*) value="${value#\'}"; value="${value%%\'*}" ;;
+        *) value="$(printf '%s' "$value" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//')" ;;
     esac
     printf '%s' "$value"
 }
@@ -496,6 +510,8 @@ ensure_gateway_port_compatible() {
         set_env GATEWAY_PORT "$port_number"
     elif [ -n "$bind" ] && [ "$supports" != 1 ]; then
         fail "this image does not support GATEWAY_BIND. Use a newer image, or remove GATEWAY_BIND instead of exposing the gateway on all interfaces."
+    elif [ -n "$port" ] && ! printf '%s' "$port" | grep -qE '^[0-9]+$'; then
+        fail "GATEWAY_PORT must be a number. Use [IPv6]:PORT bracket syntax, or better GATEWAY_BIND with a numeric GATEWAY_PORT."
     fi
 }
 
@@ -507,6 +523,22 @@ adapt_port_config() {
     ensure_split_port_compatible HTTP_PORT HTTP_BIND 80 "$http_bind"
     ensure_split_port_compatible HTTPS_PORT HTTPS_BIND 443 "$https_bind"
     ensure_gateway_port_compatible "$gateway_bind"
+}
+
+
+stage_port_adaptation() {
+    # Test every port change on a copy, then commit it atomically only after all pass.
+    local image_compose="$1" stage_dir status=0
+    stage_dir="$(mktemp -d .env-adapt.XXXXXX)"
+    cp -p .env "$stage_dir/.env"
+    (cd "$stage_dir" && adapt_port_config "$image_compose") || status=$?
+    if [ "$status" -eq 0 ]; then
+        mv -f "$stage_dir/.env" .env
+        rm -rf "$stage_dir"
+    else
+        rm -rf "$stage_dir"
+    fi
+    return "$status"
 }
 
 
@@ -557,7 +589,13 @@ image_compose="$(docker run --rm --entrypoint cat "$IMAGE" /app/docker/self-host
 if [ "$TUNNEL" = 1 ] && ! printf '%s' "$image_compose" | grep -q cloudflared; then
     fail "$IMAGE doesn't support Cloudflare Tunnels (1.2.0 and later do). Run the script again with --version=1.2.0, or a newer one."
 fi
-adapt_port_config "$image_compose"
+if ! stage_port_adaptation "$image_compose"; then
+    fail "the selected image is not compatible with the configured port bindings; no install files were changed."
+fi
+if [ -n "$install_env_backup" ]; then
+    rm -f "$install_env_backup"
+    install_env_backup=""
+fi
 image_caddy="$(docker run --rm --entrypoint cat "$IMAGE" /app/docker/self-hosted/Caddyfile 2>/dev/null || true)"
 TUNNEL_ORIGIN=http://web:80
 printf '%s' "$image_caddy" | grep -q 'http://:8080' && TUNNEL_ORIGIN=http://web:8080

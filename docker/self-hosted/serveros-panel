@@ -65,12 +65,14 @@ semver_tag() {
 }
 
 env_value() {
-    # Read one dotenv value, without outer single or double quotes.
+    # Read one dotenv value, honoring outer quotes and trailing comments.
     local value
     value="$(grep -E "^$1=" .env 2>/dev/null | tail -n1 | cut -d= -f2- || true)"
+    value="$(printf '%s' "$value" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
     case "$value" in
-        \"*\") value="${value#\"}"; value="${value%\"}" ;;
-        \'*\') value="${value#\'}"; value="${value%\'}" ;;
+        \"*) value="${value#\"}"; value="${value%%\"*}" ;;
+        \'*) value="${value#\'}"; value="${value%%\'*}" ;;
+        *) value="$(printf '%s' "$value" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//')" ;;
     esac
     printf '%s' "$value"
 }
@@ -154,6 +156,8 @@ ensure_gateway_port_compatible() {
         set_env GATEWAY_PORT "$port_number"
     elif [ -n "$bind" ] && [ "$supports" != 1 ]; then
         fail "this image does not support GATEWAY_BIND. Use a newer image, or remove GATEWAY_BIND instead of exposing the gateway on all interfaces."
+    elif [ -n "$port" ] && ! printf '%s' "$port" | grep -qE '^[0-9]+$'; then
+        fail "GATEWAY_PORT must be a number. Use [IPv6]:PORT bracket syntax, or better GATEWAY_BIND with a numeric GATEWAY_PORT."
     fi
 }
 
@@ -165,6 +169,22 @@ adapt_port_config() {
     ensure_split_port_compatible HTTP_PORT HTTP_BIND 80 "$http_bind"
     ensure_split_port_compatible HTTPS_PORT HTTPS_BIND 443 "$https_bind"
     ensure_gateway_port_compatible "$gateway_bind"
+}
+
+
+stage_port_adaptation() {
+    # Test every port change on a copy, then commit it atomically only after all pass.
+    local image_compose="$1" stage_dir status=0
+    stage_dir="$(mktemp -d .env-adapt.XXXXXX)"
+    cp -p .env "$stage_dir/.env"
+    (cd "$stage_dir" && adapt_port_config "$image_compose") || status=$?
+    if [ "$status" -eq 0 ]; then
+        mv -f "$stage_dir/.env" .env
+        rm -rf "$stage_dir"
+    else
+        rm -rf "$stage_dir"
+    fi
+    return "$status"
 }
 
 
@@ -353,7 +373,7 @@ upgrade() {
     # The compose file and this script come with the image, so they match it.
     local image_compose
     image_compose="$(docker run --rm --entrypoint cat "$target" /app/docker/self-hosted/compose.yaml)"
-    adapt_port_config "$image_compose"
+    stage_port_adaptation "$image_compose"
     if [ "$target" != "$current" ]; then
         set_env SERVEROS_IMAGE "$target"
     fi
