@@ -417,11 +417,11 @@ normalize_port_env() {
             bind="${value%:*}"
             printf '%s' "$port" | grep -qE '^[0-9]+$' || return 0
             case "$bind" in *:*) return 0 ;; esac
-            export "$port_key=$port"
             eval "current_bind=\${$bind_key:-}"
             if [ -z "$current_bind" ] && ! grep -qE "^${bind_key}=" .env; then
-                export "$bind_key=$bind"
+                set_env "$bind_key" "$bind"
             fi
+            set_env "$port_key" "$port"
             ;;
     esac
 }
