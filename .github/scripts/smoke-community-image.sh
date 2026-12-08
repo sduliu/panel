@@ -42,3 +42,92 @@ PHP
 
 docker run --rm --entrypoint php "$image" artisan --version
 docker run --rm --entrypoint /usr/local/bin/serveros-gateway "$image" --help
+
+# Start the built panel once with disposable PostgreSQL and Redis on the
+# runner. This never touches a real server or database.
+smoke_dir="$(mktemp -d)"
+project="serveros-smoke-$RANDOM"
+cleanup() {
+  (cd "$smoke_dir" 2>/dev/null && docker compose --env-file .env -p "$project" down -v --remove-orphans >/dev/null 2>&1) || true
+  rm -rf "$smoke_dir"
+}
+trap cleanup EXIT
+
+docker run --rm --entrypoint cat "$image" /app/docker/self-hosted/compose.yaml > "$smoke_dir/compose.yaml"
+app_key="base64:$(head -c 32 /dev/urandom | base64)"
+cat > "$smoke_dir/.env" <<EOF
+SERVEROS_IMAGE=$image
+SERVEROS_DOMAIN=panel.test
+APP_KEY=$app_key
+DB_PASSWORD=smoke-db-password
+REDIS_PASSWORD=smoke-redis-password
+DAEMON_GATEWAY_SECRET=smoke-gateway-secret
+HTTP_BIND=127.0.0.1
+HTTP_PORT=18080
+HTTPS_BIND=127.0.0.1
+HTTPS_PORT=18443
+GATEWAY_BIND=127.0.0.1
+GATEWAY_PORT=28443
+EOF
+
+cat > "$smoke_dir/cache-tool.php" <<'PHP'
+<?php
+require '/app/vendor/autoload.php';
+$app = require '/app/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$key = App\Support\SchedulerHeartbeat::KEY;
+match ($argv[1] ?? '') {
+    'forget' => Illuminate\Support\Facades\Cache::forget($key),
+    'expired' => Illuminate\Support\Facades\Cache::forever($key, time() - 181),
+    'current' => Illuminate\Support\Facades\Cache::forever($key, time()),
+    'other-prefix' => Illuminate\Support\Facades\Redis::connection('cache')->set('other-prefix-'.$key, (string) time()),
+    default => throw new InvalidArgumentException('unknown cache action'),
+};
+PHP
+
+(
+  cd "$smoke_dir"
+  timeout 8m docker compose --env-file .env -p "$project" up -d --wait
+  web_status="$(docker compose --env-file .env -p "$project" exec -T web curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/up)"
+  [ "$web_status" = 200 ] || {
+    echo "web /up returned $web_status, expected 200" >&2
+    exit 1
+  }
+
+  docker compose --env-file .env -p "$project" exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli -n 1 --scan --pattern "*system:scheduler-heartbeat" | grep -q .'
+  if docker compose --env-file .env -p "$project" exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli -n 0 --scan --pattern "*system:scheduler-heartbeat" | grep -q .'; then
+    echo 'scheduler heartbeat unexpectedly exists in Redis DB 0' >&2
+    exit 1
+  fi
+
+  gateway_status="$(docker compose --env-file .env -p "$project" exec -T scheduler curl -sS -o /dev/null -w '%{http_code}' -X POST http://web:8080/api/gateway/hello)"
+  [ "$gateway_status" = 401 ] || {
+    echo "gateway endpoint returned $gateway_status, expected 401" >&2
+    exit 1
+  }
+
+  health=(php /app/docker/self-hosted/scheduler-healthcheck.php)
+  docker compose --env-file .env -p "$project" exec -T scheduler "${health[@]}"
+  docker compose --env-file .env -p "$project" stop scheduler
+  docker compose --env-file .env -p "$project" exec -T web sh -c 'cat > /tmp/cache-tool.php' < cache-tool.php
+  cache_tool() {
+    docker compose --env-file .env -p "$project" exec -T web php /tmp/cache-tool.php "$1"
+  }
+  expect_unhealthy() {
+    if docker compose --env-file .env -p "$project" exec -T web "${health[@]}"; then
+      echo "scheduler healthcheck passed unexpectedly: $1" >&2
+      exit 1
+    fi
+  }
+
+  cache_tool forget
+  expect_unhealthy missing-heartbeat
+  cache_tool other-prefix
+  expect_unhealthy other-prefix-only
+  cache_tool expired
+  expect_unhealthy expired-heartbeat
+  cache_tool current
+  docker compose --env-file .env -p "$project" exec -T web "${health[@]}"
+)
+
+echo 'Disposable compose startup, gateway route and scheduler heartbeat checks verified.'

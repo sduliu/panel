@@ -406,57 +406,28 @@ set_env() {
     umask 022
 }
 
-normalize_port_env() {
-    # Older tunnel installs stored HOST:PORT in *_PORT. Split that form in
-    # this process so the separated *_BIND variables stay backwards compatible.
-    local port_key="$1" bind_key="$2" value port bind current_bind
-    value="$(grep -E "^${port_key}=" .env 2>/dev/null | tail -n1 | cut -d= -f2- || true)"
-    case "$value" in
-        *:*)
-            port="${value##*:}"
-            bind="${value%:*}"
-            printf '%s' "$port" | grep -qE '^[0-9]+$' || return 0
-            case "$bind" in *:*) return 0 ;; esac
-            eval "current_bind=\${$bind_key:-}"
-            if [ -z "$current_bind" ] && ! grep -qE "^${bind_key}=" .env; then
-                set_env "$bind_key" "$bind"
-            fi
-            set_env "$port_key" "$port"
-            ;;
-    esac
-}
-
-normalize_port_bindings() {
-    normalize_port_env HTTP_PORT HTTP_BIND
-    normalize_port_env HTTPS_PORT HTTPS_BIND
-    normalize_port_env GATEWAY_PORT GATEWAY_BIND
-}
 if [ "$TUNNEL" = 1 ]; then
     # cloudflared (COMPOSE_PROFILES=tunnel) carries the panel's traffic, so the
-    # panel only listens on this server. The gateway reaches the panel inside
-    # Docker with Caddy's own certificate (local_certs), since Let's Encrypt
-    # can't reach it here.
+    # panel only listens on this server. The gateway reaches it inside Docker
+    # over plain HTTP on the internal port.
     set_env SERVEROS_TUNNEL cloudflare
     set_env CLOUDFLARE_TUNNEL_TOKEN "$TUNNEL_TOKEN"
     set_env SERVEROS_GATEWAY_HOST "$GATEWAY_HOST"
     set_env COMPOSE_PROFILES tunnel
-    set_env HTTP_BIND 127.0.0.1
-    set_env HTTP_PORT 18080
-    set_env HTTPS_BIND 127.0.0.1
-    set_env HTTPS_PORT 18443
     set_env CADDY_GLOBAL_OPTIONS local_certs
     set_env GATEWAY_PANEL_CA /gateway/panel-ca.crt
 fi
 if [ "$LOCAL_CERTS" = 1 ]; then
-    # A home network: Caddy makes the panel's certificates, the gateway
-    # checks the panel against its CA, and machines pin it (DAEMON_PANEL_CA).
+    # A home network: Caddy makes the panel's certificates and machines pin
+    # its CA. GATEWAY_PANEL_CA is only for an overridden HTTPS panel address.
     set_env CADDY_GLOBAL_OPTIONS local_certs
     set_env GATEWAY_PANEL_CA /gateway/panel-ca.crt
     set_env DAEMON_PANEL_CA /gateway/panel-ca.crt
 fi
 if [ "$LOCAL" = 1 ]; then
     # Caddy makes the certificates itself, since Let's Encrypt can't reach
-    # this computer. Browsers warn about them until its root is trusted.
+    # this computer. GATEWAY_PANEL_CA is only for an overridden HTTPS panel
+    # address; browsers warn about the certificates until the CA is trusted.
     set_env SERVEROS_LOCAL true
     set_env CADDY_GLOBAL_OPTIONS local_certs
     set_env GATEWAY_PANEL_CA /gateway/panel-ca.crt
@@ -466,8 +437,6 @@ if [ "$LOCAL" = 1 ]; then
     done
 fi
 grep -q '^DAEMON_RELEASE_PUBKEY=' .env || printf 'DAEMON_RELEASE_PUBKEY=%s\n' "5245716675785d7bf5dc36d783fa5c690c705da4d542082f398e3e79543d06f8" >> .env
-
-normalize_port_bindings
 
 say "Pulling $IMAGE"
 if ! docker pull "$IMAGE"; then
@@ -482,6 +451,21 @@ image_compose="$(docker run --rm --entrypoint cat "$IMAGE" /app/docker/self-host
 # serve the panel to one, so it would only fail to start.
 if [ "$TUNNEL" = 1 ] && ! printf '%s' "$image_compose" | grep -q cloudflared; then
     fail "$IMAGE doesn't support Cloudflare Tunnels (1.2.0 and later do). Run the script again with --version=1.2.0, or a newer one."
+fi
+if [ "$TUNNEL" = 1 ]; then
+    # New compose files can separate bind and port. Older ones can't, so keep
+    # the combined form there; both are valid in the new conditional form.
+    if printf '%s' "$image_compose" | grep -q 'HTTP_BIND:+'; then
+        set_env HTTP_BIND 127.0.0.1
+        set_env HTTP_PORT 18080
+        set_env HTTPS_BIND 127.0.0.1
+        set_env HTTPS_PORT 18443
+    else
+        set_env HTTP_BIND ''
+        set_env HTTP_PORT 127.0.0.1:18080
+        set_env HTTPS_BIND ''
+        set_env HTTPS_PORT 127.0.0.1:18443
+    fi
 fi
 printf '%s\n' "$image_compose" > compose.yaml
 # The serveros-panel command, on the PATH when this user may write there.

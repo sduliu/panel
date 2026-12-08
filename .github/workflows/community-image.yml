@@ -57,8 +57,9 @@ jobs:
         id: meta
         env:
           ARCH: ${{ matrix.arch }}
+          UPSTREAM_VERSION: ${{ inputs.upstream_version }}
         run: |
-          version="${{ inputs.upstream_version }}"
+          version="$UPSTREAM_VERSION"
           if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "::error::upstream_version must look like 3.9.0: $version"
             exit 1
@@ -96,7 +97,8 @@ jobs:
       - name: Check built image
         env:
           IMAGE_TAG: ${{ steps.meta.outputs.tag }}
-        run: bash .github/scripts/smoke-community-image.sh "$IMAGE_TAG" "${{ steps.meta.outputs.version }}"
+          EXPECTED_VERSION: ${{ steps.meta.outputs.version }}
+        run: bash .github/scripts/smoke-community-image.sh "$IMAGE_TAG" "$EXPECTED_VERSION"
       - name: Push checked architecture image
         env:
           IMAGE_TAG: ${{ steps.meta.outputs.tag }}
@@ -119,11 +121,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish and inspect manifest
+        env:
+          UPSTREAM_VERSION: ${{ inputs.upstream_version }}
         run: |
           docker buildx imagetools create \
             --tag "$IMAGE:zh-main" \
             --tag "$IMAGE:sha-$GITHUB_SHA" \
-            --tag "$IMAGE:${{ inputs.upstream_version }}" \
+            --tag "$IMAGE:$UPSTREAM_VERSION" \
             "$IMAGE:build-$GITHUB_SHA-amd64" \
             "$IMAGE:build-$GITHUB_SHA-arm64"
           docker buildx imagetools inspect "$IMAGE:sha-$GITHUB_SHA"
@@ -145,7 +149,7 @@ jobs:
             echo "- Source: https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
             echo "- Moving tag: \`$IMAGE:zh-main\`"
             echo "- Source-pinned tag: \`$IMAGE:sha-$GITHUB_SHA\`"
-            echo "- Upgrade-compatible version tag: \`$IMAGE:${{ inputs.upstream_version }}\`"
+            echo "- Upgrade-compatible version tag: \`$IMAGE:$UPSTREAM_VERSION\`"
             echo '- Platforms: linux/amd64 and linux/arm64'
             echo '- Each image passed Chinese, community-edition, frontend and startup checks.'
           } >> "$GITHUB_STEP_SUMMARY"

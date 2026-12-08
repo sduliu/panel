@@ -146,7 +146,7 @@ case "$role" in
         export GATEWAY_CERT="${GATEWAY_CERT:-/gateway/gateway.crt}"
         export GATEWAY_KEY="${GATEWAY_KEY:-/gateway/gateway.key}"
         export GATEWAY_SECRET="${GATEWAY_SECRET:-${DAEMON_GATEWAY_SECRET:-}}"
-        # Only for a panel certificate from Caddy's own CA (local_certs).
+        # Only for an overridden HTTPS panel address with a certificate from Caddy's own CA.
         [ -n "${GATEWAY_PANEL_CA:-}" ] || unset GATEWAY_PANEL_CA
         exec serveros-gateway
         ;;

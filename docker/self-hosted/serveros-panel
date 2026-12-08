@@ -64,34 +64,6 @@ semver_tag() {
     printf '%s' "$1" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 }
 
-normalize_port_env() {
-    # Older tunnel installs stored HOST:PORT in *_PORT. Split that form in
-    # this process so the separated *_BIND variables stay backwards compatible.
-    local port_key="$1" bind_key="$2" value port bind current_bind
-    value="$(grep -E "^${port_key}=" .env 2>/dev/null | tail -n1 | cut -d= -f2- || true)"
-    case "$value" in
-        *:*)
-            port="${value##*:}"
-            bind="${value%:*}"
-            printf '%s' "$port" | grep -qE '^[0-9]+$' || return 0
-            case "$bind" in *:*) return 0 ;; esac
-            eval "current_bind=\${$bind_key:-}"
-            if [ -z "$current_bind" ] && ! grep -qE "^${bind_key}=" .env; then
-                set_env "$bind_key" "$bind"
-            fi
-            set_env "$port_key" "$port"
-            ;;
-    esac
-}
-
-normalize_port_bindings() {
-    normalize_port_env HTTP_PORT HTTP_BIND
-    normalize_port_env HTTPS_PORT HTTPS_BIND
-    normalize_port_env GATEWAY_PORT GATEWAY_BIND
-}
-
-normalize_port_bindings
-
 wait_healthy() {
     local tries=0
     until compose exec -T web curl -fsS http://127.0.0.1:8081/up >/dev/null 2>&1; do
