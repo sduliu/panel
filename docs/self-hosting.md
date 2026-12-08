@@ -195,22 +195,22 @@ Machines are the exception. They connect to the gateway with their own certifica
 
     There's no `--email` to give: Let's Encrypt isn't used.
 
-4. In the tunnel's Routes, add a published application for `panel.example.com` with the service URL `http://web:8080`. Cloudflare adds its DNS record. Check the full hostname before you save: a route on the bare domain takes over whatever that domain serves now.
+4. In the tunnel's Routes, add a published application for `panel.example.com` with the service URL the install script shows: `http://web:8080` on images with the internal listener, or `http://web:80` on older images such as upstream v3.9.0 that do not have it. Cloudflare adds its DNS record. Check the full hostname before you save: a route on the bare domain takes over whatever that domain serves now.
 
 Then open `https://panel.example.com` and set it up as usual. The address step checks the tunnel and the gateway's name.
 
 The script adds this to `/opt/serveros/.env`:
 
-| Setting                            | What it does                                                                                                     |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `SERVEROS_TUNNEL=cloudflare`       | Plain HTTP serves the panel, and the visitor's address comes from Cloudflare's headers.                          |
-| `CLOUDFLARE_TUNNEL_TOKEN`          | The tunnel's token, for the `cloudflared` container.                                                             |
-| `COMPOSE_PROFILES=tunnel`          | Starts the `cloudflared` container.                                                                              |
-| `SERVEROS_GATEWAY_HOST`            | Where machines connect, and the name on the gateway's certificate.                                               |
-| `HTTP_BIND`, `HTTPS_BIND`          | `127.0.0.1`: the panel only listens on the server itself when the image compose supports separate bind settings. |
-| `HTTP_PORT`, `HTTPS_PORT`          | `18080` and `18443`; older images keep the combined `127.0.0.1:18080` form.                                      |
-| `CADDY_GLOBAL_OPTIONS=local_certs` | Caddy makes the panel certificate itself because Let's Encrypt cannot reach the panel.                           |
-| `GATEWAY_PANEL_CA`                 | Only for an overridden HTTPS gateway-to-panel address; the default internal HTTP endpoint does not use it.       |
+| Setting                            | What it does                                                                                                                                                      |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SERVEROS_TUNNEL=cloudflare`       | Plain HTTP serves the panel, and the visitor's address comes from Cloudflare's headers.                                                                           |
+| `CLOUDFLARE_TUNNEL_TOKEN`          | The tunnel's token, for the `cloudflared` container.                                                                                                              |
+| `COMPOSE_PROFILES=tunnel`          | Starts the `cloudflared` container.                                                                                                                               |
+| `SERVEROS_GATEWAY_HOST`            | Where machines connect, and the name on the gateway's certificate.                                                                                                |
+| `HTTP_BIND`, `HTTPS_BIND`          | `127.0.0.1`: the panel only listens on the server itself when the image compose supports separate bind settings.                                                  |
+| `HTTP_PORT`, `HTTPS_PORT`          | `18080` and `18443`; older images keep the combined `127.0.0.1:18080` form.                                                                                       |
+| `CADDY_GLOBAL_OPTIONS=local_certs` | Caddy makes the panel certificate itself because Let's Encrypt cannot reach the panel.                                                                            |
+| `GATEWAY_PANEL_CA`                 | Older images use it for the gateway HTTPS connection to the panel. New images use internal HTTP by default, so they only need it for an overridden HTTPS address. |
 
 Three things to know:
 
@@ -251,11 +251,11 @@ Browsers warn about the panel's certificate until you trust its CA. Download it 
 
 The script adds this to `/opt/serveros/.env`:
 
-| Setting                                  | What it does                                                                                               |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `CADDY_GLOBAL_OPTIONS=local_certs`       | Caddy makes the panel's certificates itself.                                                               |
-| `GATEWAY_PANEL_CA=/gateway/panel-ca.crt` | Only for an overridden HTTPS gateway-to-panel address; the default internal HTTP endpoint does not use it. |
-| `DAEMON_PANEL_CA=/gateway/panel-ca.crt`  | The install command pins that CA on machines.                                                              |
+| Setting                                  | What it does                                                                                                                                                      |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CADDY_GLOBAL_OPTIONS=local_certs`       | Caddy makes the panel's certificates itself.                                                                                                                      |
+| `GATEWAY_PANEL_CA=/gateway/panel-ca.crt` | Older images use it for the gateway HTTPS connection to the panel. New images use internal HTTP by default, so they only need it for an overridden HTTPS address. |
+| `DAEMON_PANEL_CA=/gateway/panel-ca.crt`  | The install command pins that CA on machines.                                                                                                                     |
 
 ### Getting the code again
 
@@ -294,6 +294,8 @@ The data is in Docker volumes: `serveros_database` (PostgreSQL), `serveros_stora
 The panel and the daemon go together. Each server you manage runs `serverosd`, the open source ServerOS daemon ([serveroshq/daemon](https://github.com/serveroshq/daemon), AGPL-3.0), and your install runs the gateway those daemons connect to: the `gateway` container on port 8443, built from the same repository.
 
 To connect a server, open Machines › Connect machine and run the command it gives you on that server. The command downloads the daemon from releases.serveros.com, checks it against the release's checksum and ServerOS's signature before installing it, and connects it to your panel at `panel.example.com:8443`. Each machine needs to reach that port, and your panel's domain on 443. Nothing has to be open on the machine itself: the daemon connects out.
+
+`GATEWAY_PORT` must be only a number, like `8443`. To choose the address the gateway listens on, use `GATEWAY_BIND` separately; do not write combined values like `127.0.0.1:8443` in `GATEWAY_PORT`.
 
 Machine management commands stay enabled by default so existing installs keep working. To make machines read-only, set `DAEMON_COMMANDS_ENABLED=false` in `.env` and run `docker compose up -d` in `/opt/serveros`.
 

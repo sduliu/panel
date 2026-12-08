@@ -81,6 +81,7 @@ match ($argv[1] ?? '') {
     'expired' => Illuminate\Support\Facades\Cache::forever($key, time() - 181),
     'current' => Illuminate\Support\Facades\Cache::forever($key, time()),
     'other-prefix' => Illuminate\Support\Facades\Redis::connection('cache')->set('other-prefix-'.$key, (string) time()),
+    'mark-setup' => app(App\Support\Install\Installer::class)->markSetUp(),
     default => throw new InvalidArgumentException('unknown cache action'),
 };
 PHP
@@ -100,19 +101,26 @@ PHP
     exit 1
   fi
 
+  docker compose --env-file .env -p "$project" exec -T web sh -c 'cat > /tmp/cache-tool.php' < cache-tool.php
+  cache_tool() {
+    docker compose --env-file .env -p "$project" exec -T web php /tmp/cache-tool.php "$1"
+  }
+
+  gateway_status="$(docker compose --env-file .env -p "$project" exec -T scheduler curl -sS -o /dev/null -w '%{http_code}' -X POST http://web:8080/api/gateway/hello)"
+  [ "$gateway_status" = 503 ] || {
+    echo "uninstalled gateway endpoint returned $gateway_status, expected 503" >&2
+    exit 1
+  }
+  cache_tool mark-setup
   gateway_status="$(docker compose --env-file .env -p "$project" exec -T scheduler curl -sS -o /dev/null -w '%{http_code}' -X POST http://web:8080/api/gateway/hello)"
   [ "$gateway_status" = 401 ] || {
-    echo "gateway endpoint returned $gateway_status, expected 401" >&2
+    echo "installed gateway endpoint without secret returned $gateway_status, expected 401" >&2
     exit 1
   }
 
   health=(php /app/docker/self-hosted/scheduler-healthcheck.php)
   docker compose --env-file .env -p "$project" exec -T scheduler "${health[@]}"
   docker compose --env-file .env -p "$project" stop scheduler
-  docker compose --env-file .env -p "$project" exec -T web sh -c 'cat > /tmp/cache-tool.php' < cache-tool.php
-  cache_tool() {
-    docker compose --env-file .env -p "$project" exec -T web php /tmp/cache-tool.php "$1"
-  }
   expect_unhealthy() {
     if docker compose --env-file .env -p "$project" exec -T web "${health[@]}"; then
       echo "scheduler healthcheck passed unexpectedly: $1" >&2

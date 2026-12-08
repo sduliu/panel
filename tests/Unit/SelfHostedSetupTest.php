@@ -88,13 +88,15 @@ test('self-hosted ports bind through variables while internal panel traffic uses
     expect($compose['services']['web']['ports'][0])->toBe('${HTTP_BIND:+${HTTP_BIND}:}${HTTP_PORT:-80}:80')
         ->and($compose['services']['gateway']['ports'][0])->toBe('${GATEWAY_BIND:+${GATEWAY_BIND}:}${GATEWAY_PORT:-8443}:8443')
         ->and($compose['services']['gateway']['environment']['GATEWAY_PANEL_URL'])->toBe('${GATEWAY_PANEL_URL:-http://web:8080}')
-        ->and(selfHostedFile('docker/self-hosted/Caddyfile'))->toContain("http://:8080 {
+        ->and(selfHostedFile('docker/self-hosted/Caddyfile'))->toContain('http://:8080 {
 	import panel
-}")
+}')
         ->and(selfHostedFile('docker/self-hosted/install.sh'))->not->toContain('normalize_port_bindings')
         ->toContain('HTTP_BIND:+')
         ->toContain('set_env HTTP_PORT 127.0.0.1:18080')
-        ->and(selfHostedFile('docker/self-hosted/serveros-panel'))->not->toContain('normalize_port_bindings');
+        ->toContain('ensure_gateway_port_compatible')
+        ->and(selfHostedFile('docker/self-hosted/serveros-panel'))->not->toContain('normalize_port_bindings')
+        ->toContain('adapt_port_config');
 });
 
 test('community images carry their upstream version so the panel updater can use them', function () {

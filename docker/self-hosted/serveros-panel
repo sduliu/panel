@@ -64,6 +64,110 @@ semver_tag() {
     printf '%s' "$1" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 }
 
+env_value() {
+    # Read one dotenv value, without outer single or double quotes.
+    local value
+    value="$(grep -E "^$1=" .env 2>/dev/null | tail -n1 | cut -d= -f2- || true)"
+    case "$value" in
+        \"*\") value="${value#\"}"; value="${value%\"}" ;;
+        \'*\') value="${value#\'}"; value="${value%\'}" ;;
+    esac
+    printf '%s' "$value"
+}
+
+split_host_port() {
+    # Print "HOST PORT" for HOST:PORT or [IPv6]:PORT; unbracketed IPv6 is ambiguous.
+    local value="$1" host port
+    case "$value" in
+        \[*\]:*)
+            host="${value%:*}"
+            port="${value##*:}"
+            ;;
+        *:*)
+            host="${value%:*}"
+            port="${value##*:}"
+            case "$host" in *:*) return 1 ;; esac
+            ;;
+        *) return 1 ;;
+    esac
+    [ -n "$host" ] && printf '%s' "$port" | grep -qE '^[0-9]+$' || return 1
+    printf '%s %s' "$host" "$port"
+}
+
+host_key() {
+    local host="$1"
+    case "$host" in \[*\]) host="${host:1:$((${#host} - 2))}" ;; esac
+    printf '%s' "$host"
+}
+
+combine_host_port() {
+    local host="$1" port="$2"
+    case "$host" in
+        *:*)
+            case "$host" in \[*\]) ;; *) host="[$host]" ;; esac
+            ;;
+    esac
+    printf '%s:%s' "$host" "$port"
+}
+
+ensure_split_port_compatible() {
+    # Keep a bind restriction when switching between split and combined forms.
+    local port_key="$1" bind_key="$2" default_port="$3" supports="$4" port bind parsed host port_number
+    port="$(env_value "$port_key")"
+    bind="$(env_value "$bind_key")"
+    if parsed="$(split_host_port "$port" 2>/dev/null)"; then
+        host="${parsed% *}"
+        port_number="${parsed##* }"
+        if [ -n "$bind" ] && [ "$(host_key "$bind")" != "$(host_key "$host")" ]; then
+            fail "$port_key is already combined as $port, but $bind_key is $bind. Use one form, or make the addresses match."
+        fi
+        if [ "$supports" = 1 ]; then
+            set_env "$bind_key" "$host"
+            set_env "$port_key" "$port_number"
+        else
+            set_env "$port_key" "$(combine_host_port "$host" "$port_number")"
+            [ -z "$bind" ] || set_env "$bind_key" ''
+        fi
+    elif [ -n "$bind" ] && [ "$supports" != 1 ]; then
+        [ -n "$port" ] || port="$default_port"
+        printf '%s' "$port" | grep -qE '^[0-9]+$' || fail "$port_key must be a number when $bind_key is set with this image."
+        set_env "$port_key" "$(combine_host_port "$bind" "$port")"
+        set_env "$bind_key" ''
+    fi
+}
+
+ensure_gateway_port_compatible() {
+    # GATEWAY_PORT is also used in the advertised host:port, so it must stay numeric.
+    local supports="$1" port bind parsed host port_number
+    port="$(env_value GATEWAY_PORT)"
+    bind="$(env_value GATEWAY_BIND)"
+    if parsed="$(split_host_port "$port" 2>/dev/null)"; then
+        host="${parsed% *}"
+        port_number="${parsed##* }"
+        if [ "$supports" != 1 ]; then
+            fail "GATEWAY_PORT=$port carries a bind address, but this image has no GATEWAY_BIND support. Use a newer image, or remove the bind restriction."
+        fi
+        if [ -n "$bind" ] && [ "$(host_key "$bind")" != "$(host_key "$host")" ]; then
+            fail "GATEWAY_PORT is combined as $port, but GATEWAY_BIND is $bind. Use one form, or make the addresses match."
+        fi
+        set_env GATEWAY_BIND "$host"
+        set_env GATEWAY_PORT "$port_number"
+    elif [ -n "$bind" ] && [ "$supports" != 1 ]; then
+        fail "this image does not support GATEWAY_BIND. Use a newer image, or remove GATEWAY_BIND instead of exposing the gateway on all interfaces."
+    fi
+}
+
+adapt_port_config() {
+    local image_compose="$1" http_bind=0 https_bind=0 gateway_bind=0
+    printf '%s' "$image_compose" | grep -q 'HTTP_BIND:+' && http_bind=1
+    printf '%s' "$image_compose" | grep -q 'HTTPS_BIND:+' && https_bind=1
+    printf '%s' "$image_compose" | grep -q 'GATEWAY_BIND:+' && gateway_bind=1
+    ensure_split_port_compatible HTTP_PORT HTTP_BIND 80 "$http_bind"
+    ensure_split_port_compatible HTTPS_PORT HTTPS_BIND 443 "$https_bind"
+    ensure_gateway_port_compatible "$gateway_bind"
+}
+
+
 wait_healthy() {
     local tries=0
     until compose exec -T web curl -fsS http://127.0.0.1:8081/up >/dev/null 2>&1; do
@@ -246,11 +350,14 @@ upgrade() {
         pulled="$(docker run --rm --entrypoint cat "$target" /app/VERSION 2>/dev/null || true)"
         [ "$pulled" = "${version#v}" ] || fail "$target carries $pulled, not ${version#v}. Build or publish that image first; nothing was restarted."
     fi
+    # The compose file and this script come with the image, so they match it.
+    local image_compose
+    image_compose="$(docker run --rm --entrypoint cat "$target" /app/docker/self-hosted/compose.yaml)"
+    adapt_port_config "$image_compose"
     if [ "$target" != "$current" ]; then
         set_env SERVEROS_IMAGE "$target"
     fi
-    # The compose file and this script come with the image, so they match it.
-    docker run --rm --entrypoint cat "$(image)" /app/docker/self-hosted/compose.yaml > compose.yaml.new && mv compose.yaml.new compose.yaml
+    printf '%s\n' "$image_compose" > compose.yaml.new && mv compose.yaml.new compose.yaml
     docker run --rm --entrypoint cat "$(image)" /app/docker/self-hosted/serveros-panel > /usr/local/bin/serveros-panel.new \
         && chmod +x /usr/local/bin/serveros-panel.new && mv /usr/local/bin/serveros-panel.new /usr/local/bin/serveros-panel
     if grep -q requirepass compose.yaml && ! grep -q '^REDIS_PASSWORD=.' .env; then

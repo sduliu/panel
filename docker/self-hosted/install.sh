@@ -406,10 +406,114 @@ set_env() {
     umask 022
 }
 
+env_value() {
+    # Read one dotenv value, without outer single or double quotes.
+    local value
+    value="$(grep -E "^$1=" .env 2>/dev/null | tail -n1 | cut -d= -f2- || true)"
+    case "$value" in
+        \"*\") value="${value#\"}"; value="${value%\"}" ;;
+        \'*\') value="${value#\'}"; value="${value%\'}" ;;
+    esac
+    printf '%s' "$value"
+}
+
+split_host_port() {
+    # Print "HOST PORT" for HOST:PORT or [IPv6]:PORT; unbracketed IPv6 is ambiguous.
+    local value="$1" host port
+    case "$value" in
+        \[*\]:*)
+            host="${value%:*}"
+            port="${value##*:}"
+            ;;
+        *:*)
+            host="${value%:*}"
+            port="${value##*:}"
+            case "$host" in *:*) return 1 ;; esac
+            ;;
+        *) return 1 ;;
+    esac
+    [ -n "$host" ] && printf '%s' "$port" | grep -qE '^[0-9]+$' || return 1
+    printf '%s %s' "$host" "$port"
+}
+
+host_key() {
+    local host="$1"
+    case "$host" in \[*\]) host="${host:1:$((${#host} - 2))}" ;; esac
+    printf '%s' "$host"
+}
+
+combine_host_port() {
+    local host="$1" port="$2"
+    case "$host" in
+        *:*)
+            case "$host" in \[*\]) ;; *) host="[$host]" ;; esac
+            ;;
+    esac
+    printf '%s:%s' "$host" "$port"
+}
+
+ensure_split_port_compatible() {
+    # Keep a bind restriction when switching between split and combined forms.
+    local port_key="$1" bind_key="$2" default_port="$3" supports="$4" port bind parsed host port_number
+    port="$(env_value "$port_key")"
+    bind="$(env_value "$bind_key")"
+    if parsed="$(split_host_port "$port" 2>/dev/null)"; then
+        host="${parsed% *}"
+        port_number="${parsed##* }"
+        if [ -n "$bind" ] && [ "$(host_key "$bind")" != "$(host_key "$host")" ]; then
+            fail "$port_key is already combined as $port, but $bind_key is $bind. Use one form, or make the addresses match."
+        fi
+        if [ "$supports" = 1 ]; then
+            set_env "$bind_key" "$host"
+            set_env "$port_key" "$port_number"
+        else
+            set_env "$port_key" "$(combine_host_port "$host" "$port_number")"
+            [ -z "$bind" ] || set_env "$bind_key" ''
+        fi
+    elif [ -n "$bind" ] && [ "$supports" != 1 ]; then
+        [ -n "$port" ] || port="$default_port"
+        printf '%s' "$port" | grep -qE '^[0-9]+$' || fail "$port_key must be a number when $bind_key is set with this image."
+        set_env "$port_key" "$(combine_host_port "$bind" "$port")"
+        set_env "$bind_key" ''
+    fi
+}
+
+ensure_gateway_port_compatible() {
+    # GATEWAY_PORT is also used in the advertised host:port, so it must stay numeric.
+    local supports="$1" port bind parsed host port_number
+    port="$(env_value GATEWAY_PORT)"
+    bind="$(env_value GATEWAY_BIND)"
+    if parsed="$(split_host_port "$port" 2>/dev/null)"; then
+        host="${parsed% *}"
+        port_number="${parsed##* }"
+        if [ "$supports" != 1 ]; then
+            fail "GATEWAY_PORT=$port carries a bind address, but this image has no GATEWAY_BIND support. Use a newer image, or remove the bind restriction."
+        fi
+        if [ -n "$bind" ] && [ "$(host_key "$bind")" != "$(host_key "$host")" ]; then
+            fail "GATEWAY_PORT is combined as $port, but GATEWAY_BIND is $bind. Use one form, or make the addresses match."
+        fi
+        set_env GATEWAY_BIND "$host"
+        set_env GATEWAY_PORT "$port_number"
+    elif [ -n "$bind" ] && [ "$supports" != 1 ]; then
+        fail "this image does not support GATEWAY_BIND. Use a newer image, or remove GATEWAY_BIND instead of exposing the gateway on all interfaces."
+    fi
+}
+
+adapt_port_config() {
+    local image_compose="$1" http_bind=0 https_bind=0 gateway_bind=0
+    printf '%s' "$image_compose" | grep -q 'HTTP_BIND:+' && http_bind=1
+    printf '%s' "$image_compose" | grep -q 'HTTPS_BIND:+' && https_bind=1
+    printf '%s' "$image_compose" | grep -q 'GATEWAY_BIND:+' && gateway_bind=1
+    ensure_split_port_compatible HTTP_PORT HTTP_BIND 80 "$http_bind"
+    ensure_split_port_compatible HTTPS_PORT HTTPS_BIND 443 "$https_bind"
+    ensure_gateway_port_compatible "$gateway_bind"
+}
+
+
 if [ "$TUNNEL" = 1 ]; then
     # cloudflared (COMPOSE_PROFILES=tunnel) carries the panel's traffic, so the
-    # panel only listens on this server. The gateway reaches it inside Docker
-    # over plain HTTP on the internal port.
+    # panel only listens on this server. New images reach it inside Docker
+    # over plain HTTP; older images use HTTPS with Caddy's CA.
     set_env SERVEROS_TUNNEL cloudflare
     set_env CLOUDFLARE_TUNNEL_TOKEN "$TUNNEL_TOKEN"
     set_env SERVEROS_GATEWAY_HOST "$GATEWAY_HOST"
@@ -419,15 +523,16 @@ if [ "$TUNNEL" = 1 ]; then
 fi
 if [ "$LOCAL_CERTS" = 1 ]; then
     # A home network: Caddy makes the panel's certificates and machines pin
-    # its CA. GATEWAY_PANEL_CA is only for an overridden HTTPS panel address.
+    # its CA. New images use internal HTTP for the gateway; older ones use
+    # HTTPS with this CA.
     set_env CADDY_GLOBAL_OPTIONS local_certs
     set_env GATEWAY_PANEL_CA /gateway/panel-ca.crt
     set_env DAEMON_PANEL_CA /gateway/panel-ca.crt
 fi
 if [ "$LOCAL" = 1 ]; then
     # Caddy makes the certificates itself, since Let's Encrypt can't reach
-    # this computer. GATEWAY_PANEL_CA is only for an overridden HTTPS panel
-    # address; browsers warn about the certificates until the CA is trusted.
+    # this computer. New images use internal HTTP for the gateway; older ones
+    # use HTTPS with this CA. Browsers warn until the CA is trusted.
     set_env SERVEROS_LOCAL true
     set_env CADDY_GLOBAL_OPTIONS local_certs
     set_env GATEWAY_PANEL_CA /gateway/panel-ca.crt
@@ -452,6 +557,10 @@ image_compose="$(docker run --rm --entrypoint cat "$IMAGE" /app/docker/self-host
 if [ "$TUNNEL" = 1 ] && ! printf '%s' "$image_compose" | grep -q cloudflared; then
     fail "$IMAGE doesn't support Cloudflare Tunnels (1.2.0 and later do). Run the script again with --version=1.2.0, or a newer one."
 fi
+adapt_port_config "$image_compose"
+image_caddy="$(docker run --rm --entrypoint cat "$IMAGE" /app/docker/self-hosted/Caddyfile 2>/dev/null || true)"
+TUNNEL_ORIGIN=http://web:80
+printf '%s' "$image_caddy" | grep -q 'http://:8080' && TUNNEL_ORIGIN=http://web:8080
 if [ "$TUNNEL" = 1 ]; then
     # New compose files can separate bind and port. Older ones can't, so keep
     # the combined form there; both are valid in the new conditional form.
@@ -575,7 +684,7 @@ cat <<EOF
 $(if [ "$TUNNEL" = 1 ]; then cat <<TUNNEL_EOF
   In Cloudflare (Networking > Tunnels > your tunnel > Routes), add a
   published application for this name, with the service URL
-  http://web:8080:
+  $TUNNEL_ORIGIN:
 
       $DOMAIN
 
