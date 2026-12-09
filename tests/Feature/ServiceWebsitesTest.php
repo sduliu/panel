@@ -10,7 +10,7 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
 
-function serviceWebsiteMachine(Workspace $workspace, string $name = 'edge'): Machine
+function serviceWebsiteMachine(Workspace $workspace, string $name = 'edge', ?string $hostedBy = null): Machine
 {
     $service = ['key' => 'docker:123abc', 'name' => 'portal', 'manager' => 'docker', 'kind' => 'app', 'status' => 'running', 'ports' => [18080], 'confidence' => 95, 'details' => []];
     $site = ['site' => 'nginx.portal.example.com', 'server' => 'nginx', 'names' => ['PORTAL.example.com', 'www.example.com', '*.example.com', '_', 'bad/name.example.com'], 'upstream_ports' => [18080]];
@@ -21,11 +21,11 @@ function serviceWebsiteMachine(Workspace $workspace, string $name = 'edge'): Mac
     $sites[] = [...$site, 'site' => 'nginx.other.example.com', 'names' => ['other.example.com'], 'upstream_ports' => [8081]];
 
     return Machine::factory()->for($workspace)->create([
-        'name' => $name, 'daemon_version' => '0.1.1-pre.58',
+        'name' => $name, 'daemon_version' => '0.1.1-pre.58', 'hosted_by' => $hostedBy,
         'inventory' => ['scanned_at' => now()->timestamp, 'complete' => true, 'services' => [$service], 'listeners' => []],
         'traffic_sites' => ExistingSites::stored($sites),
         'service_labels' => ['container:portal' => 'Customer portal'],
-        'service_links' => ['container:portal' => ['http://PORTAL.example.com:8080/admin#tab', 'http://portal.example.com:8080/admin#tab', 'https://portal.example.com/health']],
+        'service_links' => ['container:portal' => ['http://PORTAL.example.com:8080/admin#tab', 'http://portal.example.com:8080/admin#settings', 'https://portal.example.com/health']],
     ]);
 }
 
@@ -68,6 +68,7 @@ test('workspace members get website links and monitor summaries for their worksp
     $addMonitor($foreign, null, 'https://www.example.com');
     $fallback = $addMonitor($workspace, null, 'HTTPS://WWW.EXAMPLE.COM:443/');
     $local = $addMonitor($workspace, $second->id, 'https://www.example.com/#status', true);
+    $manual = $addMonitor($workspace, $first->id, 'http://portal.example.com:8080/admin#overview');
     $addMonitor($workspace, $first->id, 'https://www.example.com/other');
 
     $viewer = User::factory()->create();
@@ -84,13 +85,24 @@ test('workspace members get website links and monitor summaries for their worksp
         ->has('websites', 6)->where('websiteMonitorSettings.canCreate', false)
         ->where('websites.0.machineId', $first->id)->where('websites.0.serviceName', 'Customer portal')
         ->where('websites.0.serviceHref', $workspace->url('/machines/'.$first->id.'/services/docker:123abc'))
-        ->where('websites.0.monitor', null)->where('websites.2.monitor.id', $fallback->id)
+        ->where('websites.0.url', 'http://portal.example.com:8080/admin#tab')->where('websites.0.monitor.id', $manual->id)
+        ->where('websites.1.monitor', null)->where('websites.2.monitor.id', $fallback->id)
         ->where('websites.2.monitor.status', 'up')->where('websites.2.monitor.lastResponseMs', 42)
         ->where('websites.5.monitor.id', $local->id)->where('websites.5.monitor.machineId', $second->id)
         ->where('websites.5.monitor.href', $workspace->url('/monitors/'.$local->id))
         ->where('websites.5.monitor.paused', true)->where('websites.5.monitor.status', 'paused'));
     expect($lookups)->toBe(1);
     $this->get($foreign->url('/websites'))->assertForbidden();
+});
+
+test('the website directory excludes package-hosted machines', function () {
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $machine = serviceWebsiteMachine($workspace);
+    serviceWebsiteMachine($workspace, 'agent', 'serveros-agents');
+
+    $this->actingAs($workspace->owner)->get($workspace->url('/websites'))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('websites', fn ($rows) => $rows->pluck('machineId')->unique()->all() === [$machine->id]));
 });
 
 test('machine and workspace service lists include only the primary website and its count', function () {

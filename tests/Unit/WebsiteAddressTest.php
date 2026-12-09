@@ -15,6 +15,13 @@ test('website comparisons normalize the authority but preserve distinct destinat
         ->and(WebsiteAddress::parse('https://[2606:4700:4700::1111]/')?->publicCandidate())->toBeTrue();
 });
 
+test('website targets ignore fragments and retain encoded hashes in paths and queries', function () {
+    $target = 'https://portal.example.com/admin%23console?tab=%23status';
+    foreach ([$target, $target.'#cpu', $target.'#memory'] as $url) {
+        expect(WebsiteAddress::target($url))->toBe($target);
+    }
+});
+
 test('only HTTP website links with an unambiguous authority are offered', function (string $value) {
     expect(WebsiteAddress::parse($value))->toBeNull();
 })->with(['javascript:void(0)', '//portal.example.com', 'https://', 'ftp://portal.example.com', 'https://user:secret@portal.example.com/', 'http://2130706433', 'https://one.example.com\\@two.example.com', "https://one.example.com/\r\n", 'https://portal.example.com:0', 'https://portal.example.com:65536']);

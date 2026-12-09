@@ -27,7 +27,7 @@ final class WebsiteMonitors
         foreach ($monitors as $monitor) {
             $address = WebsiteAddress::parse((string) $monitor->url);
             if ($address !== null) {
-                $target = self::target($address->url);
+                $target = WebsiteAddress::target($address->url);
                 $this->first[$target] ??= $monitor;
                 if ($monitor->machine_id !== null) {
                     $this->machines[$monitor->machine_id][$target] ??= $monitor;
@@ -36,15 +36,9 @@ final class WebsiteMonitors
         }
     }
 
-    /** A fragment stays in the browser and never reaches an HTTP monitor. */
-    private static function target(string $url): string
-    {
-        return explode('#', $url, 2)[0];
-    }
-
     public function find(string $normalizedUrl, ?int $machineId): ?Monitor
     {
-        $target = self::target($normalizedUrl);
+        $target = WebsiteAddress::target($normalizedUrl);
 
         if ($machineId !== null && isset($this->machines[$machineId][$target])) {
             return $this->machines[$machineId][$target];

@@ -33,7 +33,7 @@ final class ServiceWebsites
             $address = WebsiteAddress::parse($url);
             if ($address !== null) {
                 $manualHosts[$address->host] = true;
-                $links[$address->url] = self::link($address, 'manual');
+                $links[WebsiteAddress::target($address->url)] ??= self::link($address, 'manual');
             }
         }
         foreach (ExistingSites::forService($this->machine, $service, $this->sites)['sites'] as $site) {
@@ -43,7 +43,7 @@ final class ServiceWebsites
             foreach ($site['names'] as $name) {
                 $address = WebsiteAddress::discovered($name);
                 if ($address !== null && ! isset($manualHosts[$address->host])) {
-                    $links[$address->url] = self::link($address, 'discovered');
+                    $links[WebsiteAddress::target($address->url)] ??= self::link($address, 'discovered');
                 }
             }
         }

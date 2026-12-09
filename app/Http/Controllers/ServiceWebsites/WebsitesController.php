@@ -26,7 +26,7 @@ final class WebsitesController
     {
         $monitors = new WebsiteMonitors($workspace);
         $rows = [];
-        foreach ($workspace->machines()->orderBy('name')->orderBy('id')->get() as $machine) {
+        foreach ($workspace->countedMachines()->orderBy('name')->orderBy('id')->get() as $machine) {
             $websites = new ServiceWebsites($machine);
             foreach (AppReleases::visible($machine) as $service) {
                 if (! is_string($service['key'] ?? null)) {

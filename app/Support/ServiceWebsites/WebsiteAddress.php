@@ -47,6 +47,12 @@ final readonly class WebsiteAddress
         return new self($url, $host);
     }
 
+    /** The HTTP target shared by website links and monitors excludes the browser fragment. */
+    public static function target(string $normalizedUrl): string
+    {
+        return explode('#', $normalizedUrl, 2)[0];
+    }
+
     private static function hostname(string $value): ?string
     {
         $host = strtolower(str_ends_with($value, '.') ? substr($value, 0, -1) : $value);

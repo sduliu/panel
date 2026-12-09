@@ -17,7 +17,7 @@ class ServiceWebsiteServiceProvider extends ServiceProvider
         });
         $extensions->addNavItem(new NavItem(
             key: 'websites', label: 'Website directory', icon: 'globe', path: '/websites',
-            group: 'operations', components: ['workspace/Websites'], after: 'monitors',
+            group: 'operations', components: ['workspace/Websites'],
         ));
     }
 }
