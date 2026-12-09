@@ -137,11 +137,6 @@ PHP
     exit 1
   }
 
-  panel_status="$(docker compose --env-file .env -p "$project" exec -T gateway sh -c \
-    'curl -sS --max-time 15 --proto "=https" --cacert "$GATEWAY_PANEL_CA" -o /dev/null -w "%{http_code}" "$GATEWAY_PANEL_URL/up"')" \
-    || startup_failed 'Gateway could not verify panel HTTPS' gateway web
-  [ "$panel_status" = 200 ] || startup_failed "Panel /up over gateway HTTPS returned $panel_status, expected 200" gateway web
-
   docker compose --env-file .env -p "$project" exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli -n 1 --scan --pattern "*system:scheduler-heartbeat" | grep -q .'
   if docker compose --env-file .env -p "$project" exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli -n 0 --scan --pattern "*system:scheduler-heartbeat" | grep -q .'; then
     echo 'scheduler heartbeat unexpectedly exists in Redis DB 0' >&2
@@ -153,12 +148,22 @@ PHP
     docker compose --env-file .env -p "$project" exec -T web php /tmp/cache-tool.php "$1"
   }
 
+  expect_gateway_hello() {
+    local expected="$1" status
+    status="$(docker compose --env-file .env -p "$project" exec -T gateway sh -c \
+      'curl -sS --max-time 15 --proto "=https" --cacert "$GATEWAY_PANEL_CA" -o /dev/null -w "%{http_code}" -X POST "${GATEWAY_PANEL_URL%/}/api/gateway/hello"')" \
+      || startup_failed 'Gateway HTTPS request to /api/gateway/hello failed' gateway web
+    [ "$status" = "$expected" ] || startup_failed "Gateway HTTPS /api/gateway/hello returned $status, expected $expected" gateway web
+  }
+
+  expect_gateway_hello 503
   tunnel_status="$(docker compose --env-file .env -p "$project" exec -T scheduler curl -sS -o /dev/null -w '%{http_code}' -X POST http://web:8080/api/gateway/hello)"
   [ "$tunnel_status" = 503 ] || {
     echo "Tunnel origin /api/gateway/hello returned $tunnel_status before setup, expected 503" >&2
     exit 1
   }
   cache_tool mark-setup
+  expect_gateway_hello 401
   tunnel_status="$(docker compose --env-file .env -p "$project" exec -T scheduler curl -sS -o /dev/null -w '%{http_code}' -X POST http://web:8080/api/gateway/hello)"
   [ "$tunnel_status" = 401 ] || {
     echo "Tunnel origin /api/gateway/hello without a secret returned $tunnel_status after setup, expected 401" >&2
