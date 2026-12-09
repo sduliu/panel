@@ -90,7 +90,7 @@ services:
             - gateway:/gateway
         networks:
             default:
-                # Kept for installs that still reach the panel by its own name here.
+                # The gateway reaches the panel over HTTPS by this name inside Compose.
                 aliases:
                     - ${SERVEROS_DOMAIN}
         healthcheck:
@@ -134,8 +134,8 @@ services:
             GATEWAY_LISTEN: 0.0.0.0:8443
             # Only on this network: the panel sends machines their jobs here.
             GATEWAY_INTERNAL: 0.0.0.0:8090
-            GATEWAY_PANEL_URL: ${GATEWAY_PANEL_URL:-http://web:8080}
-            # Only needed when GATEWAY_PANEL_URL is overridden to an HTTPS address Caddy signs itself.
+            GATEWAY_PANEL_URL: ${GATEWAY_PANEL_URL:-https://${SERVEROS_DOMAIN}}
+            # With Caddy's local CA, set this to its public root at /gateway/panel-ca.crt.
             GATEWAY_PANEL_CA: ${GATEWAY_PANEL_CA:-}
             DAEMON_GATEWAY_SECRET: ${DAEMON_GATEWAY_SECRET:?Set DAEMON_GATEWAY_SECRET in .env}
             RUST_LOG: ${GATEWAY_LOG:-info}

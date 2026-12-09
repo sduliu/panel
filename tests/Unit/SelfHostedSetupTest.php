@@ -91,15 +91,19 @@ test('the panel services reap child processes and scheduler health is observable
 test('the community image smoke checks readiness after starting Compose', function () {
     expect(selfHostedFile('.github/scripts/smoke-community-image.sh'))
         ->toContain('up -d', 'docker inspect --format')
+        ->toContain('CADDY_GLOBAL_OPTIONS=local_certs', 'GATEWAY_PANEL_CA=/gateway/panel-ca.crt')
         ->not->toMatch('/\bup\b[^\n]* --wait\b/');
 });
 
-test('self-hosted ports bind through variables while internal panel traffic uses plain HTTP', function () {
+test('self-hosted ports bind through variables and the gateway uses the panel HTTPS alias', function () {
     $compose = Yaml::parse(selfHostedFile('docker/self-hosted/compose.yaml'));
 
     expect($compose['services']['web']['ports'][0])->toBe('${HTTP_BIND:+${HTTP_BIND}:}${HTTP_PORT:-80}:80')
         ->and($compose['services']['gateway']['ports'][0])->toBe('${GATEWAY_BIND:+${GATEWAY_BIND}:}${GATEWAY_PORT:-8443}:8443')
-        ->and($compose['services']['gateway']['environment']['GATEWAY_PANEL_URL'])->toBe('${GATEWAY_PANEL_URL:-http://web:8080}')
+        ->and($compose['services']['gateway']['environment']['GATEWAY_PANEL_URL'])->toBe('${GATEWAY_PANEL_URL:-https://${SERVEROS_DOMAIN}}')
+        ->and($compose['services']['web']['networks']['default']['aliases'])->toContain('${SERVEROS_DOMAIN}')
+        ->and($compose['services']['gateway']['environment']['GATEWAY_PANEL_CA'])->toBe('${GATEWAY_PANEL_CA:-}')
+        ->and(implode("\n", $compose['services']['web']['ports']))->not->toMatch('/(?:^|:)8080(?:\/\w+)?$/m')
         ->and(selfHostedFile('docker/self-hosted/Caddyfile'))->toContain('http://:8080 {
 	import panel
 }')

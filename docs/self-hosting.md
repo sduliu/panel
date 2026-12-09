@@ -201,16 +201,16 @@ Then open `https://panel.example.com` and set it up as usual. The address step c
 
 The script adds this to `/opt/serveros/.env`:
 
-| Setting                            | What it does                                                                                                                                                      |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SERVEROS_TUNNEL=cloudflare`       | Plain HTTP serves the panel, and the visitor's address comes from Cloudflare's headers.                                                                           |
-| `CLOUDFLARE_TUNNEL_TOKEN`          | The tunnel's token, for the `cloudflared` container.                                                                                                              |
-| `COMPOSE_PROFILES=tunnel`          | Starts the `cloudflared` container.                                                                                                                               |
-| `SERVEROS_GATEWAY_HOST`            | Where machines connect, and the name on the gateway's certificate.                                                                                                |
-| `HTTP_BIND`, `HTTPS_BIND`          | `127.0.0.1`: the panel only listens on the server itself when the image compose supports separate bind settings.                                                  |
-| `HTTP_PORT`, `HTTPS_PORT`          | `18080` and `18443`; older images keep the combined `127.0.0.1:18080` form.                                                                                       |
-| `CADDY_GLOBAL_OPTIONS=local_certs` | Caddy makes the panel certificate itself because Let's Encrypt cannot reach the panel.                                                                            |
-| `GATEWAY_PANEL_CA`                 | Older images use it for the gateway HTTPS connection to the panel. New images use internal HTTP by default, so they only need it for an overridden HTTPS address. |
+| Setting                            | What it does                                                                                                     |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `SERVEROS_TUNNEL=cloudflare`       | Plain HTTP serves the panel, and the visitor's address comes from Cloudflare's headers.                          |
+| `CLOUDFLARE_TUNNEL_TOKEN`          | The tunnel's token, for the `cloudflared` container.                                                             |
+| `COMPOSE_PROFILES=tunnel`          | Starts the `cloudflared` container.                                                                              |
+| `SERVEROS_GATEWAY_HOST`            | Where machines connect, and the name on the gateway's certificate.                                               |
+| `HTTP_BIND`, `HTTPS_BIND`          | `127.0.0.1`: the panel only listens on the server itself when the image compose supports separate bind settings. |
+| `HTTP_PORT`, `HTTPS_PORT`          | `18080` and `18443`; older images keep the combined `127.0.0.1:18080` form.                                      |
+| `CADDY_GLOBAL_OPTIONS=local_certs` | Caddy makes the panel certificate itself because Let's Encrypt cannot reach the panel.                           |
+| `GATEWAY_PANEL_CA`                 | Set to `/gateway/panel-ca.crt` so the gateway trusts Caddy's local CA.                                           |
 
 Three things to know:
 
@@ -251,11 +251,11 @@ Browsers warn about the panel's certificate until you trust its CA. Download it 
 
 The script adds this to `/opt/serveros/.env`:
 
-| Setting                                  | What it does                                                                                                                                                      |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CADDY_GLOBAL_OPTIONS=local_certs`       | Caddy makes the panel's certificates itself.                                                                                                                      |
-| `GATEWAY_PANEL_CA=/gateway/panel-ca.crt` | Older images use it for the gateway HTTPS connection to the panel. New images use internal HTTP by default, so they only need it for an overridden HTTPS address. |
-| `DAEMON_PANEL_CA=/gateway/panel-ca.crt`  | The install command pins that CA on machines.                                                                                                                     |
+| Setting                                  | What it does                                                       |
+| ---------------------------------------- | ------------------------------------------------------------------ |
+| `CADDY_GLOBAL_OPTIONS=local_certs`       | Caddy makes the panel's certificates itself.                       |
+| `GATEWAY_PANEL_CA=/gateway/panel-ca.crt` | The gateway trusts Caddy's local CA when it connects to the panel. |
+| `DAEMON_PANEL_CA=/gateway/panel-ca.crt`  | The install command pins that CA on machines.                      |
 
 ### Getting the code again
 
@@ -286,6 +286,10 @@ Everything is in `/opt/serveros`: `compose.yaml` and `.env`. One image (`ghcr.io
 | `gateway`   | Where your machines' daemons connect (port 8443).                               |
 | `db`        | PostgreSQL 16.                                                                  |
 | `redis`     | Redis, for the cache and the queue.                                             |
+
+The gateway calls `https://${SERVEROS_DOMAIN}`. Inside Compose, that name is a network alias for `web`, so the gateway uses container port 443 regardless of the published `HTTPS_PORT`. You can override the destination with an HTTPS URL in `GATEWAY_PANEL_URL`. With `local_certs`, `web` copies Caddy's public root into the shared volume for `GATEWAY_PANEL_CA`.
+
+`http://web:8080` is the internal origin for Cloudflare Tunnel. Compose keeps port 8080 off the host.
 
 The data is in Docker volumes: `serveros_database` (PostgreSQL), `serveros_storage` (uploads, and the key your machines' certificates are signed with), `serveros_redis` and `serveros_caddy-data` (the HTTPS certificates).
 

@@ -586,9 +586,8 @@ stage_port_adaptation() {
 
 
 if [ "$TUNNEL" = 1 ]; then
-    # cloudflared (COMPOSE_PROFILES=tunnel) carries the panel's traffic, so the
-    # panel only listens on this server. New images reach it inside Docker
-    # over plain HTTP; older images use HTTPS with Caddy's CA.
+    # cloudflared uses the HTTP tunnel origin. The gateway uses HTTPS via
+    # web's SERVEROS_DOMAIN network alias and trusts Caddy's public root.
     set_env SERVEROS_TUNNEL cloudflare
     set_env CLOUDFLARE_TUNNEL_TOKEN "$TUNNEL_TOKEN"
     set_env SERVEROS_GATEWAY_HOST "$GATEWAY_HOST"
@@ -597,17 +596,14 @@ if [ "$TUNNEL" = 1 ]; then
     set_env GATEWAY_PANEL_CA /gateway/panel-ca.crt
 fi
 if [ "$LOCAL_CERTS" = 1 ]; then
-    # A home network: Caddy makes the panel's certificates and machines pin
-    # its CA. New images use internal HTTP for the gateway; older ones use
-    # HTTPS with this CA.
+    # A home network: the gateway and enrolled machines trust Caddy's local CA.
     set_env CADDY_GLOBAL_OPTIONS local_certs
     set_env GATEWAY_PANEL_CA /gateway/panel-ca.crt
     set_env DAEMON_PANEL_CA /gateway/panel-ca.crt
 fi
 if [ "$LOCAL" = 1 ]; then
-    # Caddy makes the certificates itself, since Let's Encrypt can't reach
-    # this computer. New images use internal HTTP for the gateway; older ones
-    # use HTTPS with this CA. Browsers warn until the CA is trusted.
+    # Caddy signs the panel certificate locally. The gateway trusts its CA;
+    # browsers warn until the same CA is trusted on this computer.
     set_env SERVEROS_LOCAL true
     set_env CADDY_GLOBAL_OPTIONS local_certs
     set_env GATEWAY_PANEL_CA /gateway/panel-ca.crt

@@ -58,6 +58,8 @@ app_key="base64:$(head -c 32 /dev/urandom | base64)"
 cat > "$smoke_dir/.env" <<EOF
 SERVEROS_IMAGE=$image
 SERVEROS_DOMAIN=panel.test
+CADDY_GLOBAL_OPTIONS=local_certs
+GATEWAY_PANEL_CA=/gateway/panel-ca.crt
 APP_KEY=$app_key
 DB_PASSWORD=smoke-db-password
 REDIS_PASSWORD=smoke-redis-password
@@ -118,7 +120,13 @@ PHP
         *) pending+=("$service") ;;
       esac
     done <<< "$states"
-    [ "${#pending[@]}" -gt 0 ] || break
+    if [ "${#pending[@]}" -eq 0 ]; then
+      # The gateway entrypoint can be running while it waits for web to publish the CA.
+      if docker compose --env-file .env -p "$project" exec -T web curl -fsS --max-time 3 -o /dev/null http://gateway:8090/healthz; then
+        break
+      fi
+      pending+=(gateway)
+    fi
     (( SECONDS < deadline )) || startup_failed "Timed out waiting for ${pending[*]}" "${pending[@]}"
     sleep 1
   done
@@ -128,6 +136,11 @@ PHP
     echo "web /up returned $web_status, expected 200" >&2
     exit 1
   }
+
+  panel_status="$(docker compose --env-file .env -p "$project" exec -T gateway sh -c \
+    'curl -sS --max-time 15 --proto "=https" --cacert "$GATEWAY_PANEL_CA" -o /dev/null -w "%{http_code}" "$GATEWAY_PANEL_URL/up"')" \
+    || startup_failed 'Gateway could not verify panel HTTPS' gateway web
+  [ "$panel_status" = 200 ] || startup_failed "Panel /up over gateway HTTPS returned $panel_status, expected 200" gateway web
 
   docker compose --env-file .env -p "$project" exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli -n 1 --scan --pattern "*system:scheduler-heartbeat" | grep -q .'
   if docker compose --env-file .env -p "$project" exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli -n 0 --scan --pattern "*system:scheduler-heartbeat" | grep -q .'; then
@@ -140,15 +153,15 @@ PHP
     docker compose --env-file .env -p "$project" exec -T web php /tmp/cache-tool.php "$1"
   }
 
-  gateway_status="$(docker compose --env-file .env -p "$project" exec -T scheduler curl -sS -o /dev/null -w '%{http_code}' -X POST http://web:8080/api/gateway/hello)"
-  [ "$gateway_status" = 503 ] || {
-    echo "uninstalled gateway endpoint returned $gateway_status, expected 503" >&2
+  tunnel_status="$(docker compose --env-file .env -p "$project" exec -T scheduler curl -sS -o /dev/null -w '%{http_code}' -X POST http://web:8080/api/gateway/hello)"
+  [ "$tunnel_status" = 503 ] || {
+    echo "Tunnel origin /api/gateway/hello returned $tunnel_status before setup, expected 503" >&2
     exit 1
   }
   cache_tool mark-setup
-  gateway_status="$(docker compose --env-file .env -p "$project" exec -T scheduler curl -sS -o /dev/null -w '%{http_code}' -X POST http://web:8080/api/gateway/hello)"
-  [ "$gateway_status" = 401 ] || {
-    echo "installed gateway endpoint without secret returned $gateway_status, expected 401" >&2
+  tunnel_status="$(docker compose --env-file .env -p "$project" exec -T scheduler curl -sS -o /dev/null -w '%{http_code}' -X POST http://web:8080/api/gateway/hello)"
+  [ "$tunnel_status" = 401 ] || {
+    echo "Tunnel origin /api/gateway/hello without a secret returned $tunnel_status after setup, expected 401" >&2
     exit 1
   }
 
@@ -170,6 +183,10 @@ PHP
   expect_unhealthy expired-heartbeat
   cache_tool current
   docker compose --env-file .env -p "$project" exec -T web "${health[@]}"
+
+  gateway_id="$(docker compose --env-file .env -p "$project" ps --all --quiet gateway)" || startup_failed 'Could not find gateway' gateway
+  gateway_state="$(docker inspect --format '{{.State.Status}} {{.RestartCount}}' "$gateway_id")" || startup_failed 'Could not inspect gateway' gateway
+  [ "$gateway_state" = 'running 0' ] || startup_failed "Expected gateway running with zero restarts, got $gateway_state" gateway
 )
 
 echo 'Disposable compose startup, gateway route and scheduler heartbeat checks verified.'
