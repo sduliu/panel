@@ -61,6 +61,10 @@ import ServiceDeploys from '@/components/service/ServiceDeploys.vue';
 import ServiceImage from '@/components/service/ServiceImage.vue';
 import ServiceDetails from '@/components/service/ServiceDetails.vue';
 import ServiceDomain from '@/components/service/ServiceDomain.vue';
+import type {
+    Website,
+    WebsiteMonitorSettings,
+} from '@/components/websites/websites';
 import ServiceLogs from '@/components/service/ServiceLogs.vue';
 import ServiceRail from '@/components/service/ServiceRail.vue';
 import ServiceUsage from '@/components/service/ServiceUsage.vue';
@@ -141,6 +145,8 @@ const props = defineProps<{
     clone: { unavailable: string | null; name: string; port: number } | null;
     links: string[];
     websiteLinks: string[];
+    websites: Website[];
+    websiteMonitorSettings: WebsiteMonitorSettings;
     range: string;
     history: UsagePoint[];
     jobs: ServiceJob[];
@@ -1745,6 +1751,9 @@ onBeforeUnmount(() => {
                 <ServiceDomain
                     :service-key="service.key"
                     :website-links="websiteLinks"
+                    :websites="websites"
+                    :website-monitor-settings="websiteMonitorSettings"
+                    :service-name="displayName"
                     :app="app"
                     :sites="siteTraffic?.sites"
                     :serves="siteTraffic?.role === 'server'"

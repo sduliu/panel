@@ -42,6 +42,8 @@ use App\Support\Machines\ServiceClones;
 use App\Support\Projects\AppSettings;
 use App\Support\Projects\Placement;
 use App\Support\Projects\ProjectFacts;
+use App\Support\ServiceWebsites\ServiceWebsites;
+use App\Support\ServiceWebsites\WebsiteMonitors;
 use App\Support\Traffic\ExistingSites;
 use App\Support\Traffic\SiteTraffic;
 use App\Support\Traffic\TrafficSwitch;
@@ -96,6 +98,8 @@ class MachineServiceController extends Controller
             'machine' => (new MachineResource($machine))->resolve(),
             'service' => $found,
             'websiteLinks' => ServiceLinks::for($machine, $found),
+            'websites' => fn () => (new WebsiteMonitors($workspace))->forLinks((new ServiceWebsites($machine))->links($found), $machine->id),
+            'websiteMonitorSettings' => fn () => WebsiteMonitors::settings($workspace),
             'brand' => $deploy === null ? null : app(ProjectFacts::class)->kindOf($deploy),
             'stack' => self::stack($workspace, $machine, $found, $linked),
             'linked' => $linked,

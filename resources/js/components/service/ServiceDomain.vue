@@ -19,6 +19,10 @@ import {
 import type { ExistingSiteRow } from '@/components/machines/ExistingSitesTraffic.vue';
 import type { ServiceApp } from '@/components/service/serviceTypes';
 import ServiceWebsiteLinks from '@/components/service/ServiceWebsiteLinks.vue';
+import type {
+    Website,
+    WebsiteMonitorSettings,
+} from '@/components/websites/websites';
 import { timeAgo } from '@/lib/timeAgo';
 import { toast } from '@/lib/toast';
 import { onWorkspace } from '@/lib/workspaceRoute';
@@ -34,6 +38,9 @@ const props = defineProps<{
     machineId: number;
     serviceKey: string;
     websiteLinks: string[];
+    websites: Website[];
+    websiteMonitorSettings: WebsiteMonitorSettings;
+    serviceName: string;
     canManage: boolean;
     online: boolean;
     cloudflare?: CloudflareApp | null;
@@ -365,6 +372,9 @@ const lastPurgeLine = computed(() => {
         <div class="flex flex-col gap-3 px-[18px] pt-3 pb-3.5">
             <ServiceWebsiteLinks
                 :urls="websiteLinks"
+                :websites="websites"
+                :monitor-settings="websiteMonitorSettings"
+                :service-name="serviceName"
                 :workspace-slug="workspaceSlug"
                 :machine-id="machineId"
                 :service-key="serviceKey"
@@ -558,9 +568,7 @@ const lastPurgeLine = computed(() => {
             </div>
 
             <div
-                v-if="
-                    !domain && found.length === 0 && websiteLinks.length === 0
-                "
+                v-if="!domain && found.length === 0 && websites.length === 0"
                 class="flex items-center gap-2.5"
             >
                 <FilledIcon name="globe-fill" class="shrink-0 text-fg-faint" />
