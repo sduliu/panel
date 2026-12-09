@@ -88,7 +88,41 @@ PHP
 
 (
   cd "$smoke_dir"
-  timeout 8m docker compose --env-file .env -p "$project" up -d --wait
+  startup_failed() {
+    echo "$1" >&2
+    shift
+    docker compose --env-file .env -p "$project" ps --all >&2 || true
+    docker compose --env-file .env -p "$project" logs --no-color --tail=100 "$@" >&2 || true
+    exit 1
+  }
+
+  timeout 8m docker compose --env-file .env -p "$project" up -d || startup_failed 'Compose startup failed'
+  containers=()
+  for service in db redis web scheduler queue gateway; do
+    id="$(docker compose --env-file .env -p "$project" ps --all --quiet "$service")" || startup_failed "Could not look up $service" "$service"
+    [ -n "$id" ] || startup_failed "Missing container for $service" "$service"
+    containers+=("$id")
+  done
+
+  # Queue and gateway have no healthcheck. Inspect all six together on every poll.
+  format='{{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}'
+  deadline=$((SECONDS + 180))
+  while :; do
+    states="$(docker inspect --format "$format" "${containers[@]}")" || startup_failed 'Could not inspect smoke containers'
+    pending=()
+    while read -r service state readiness; do
+      case "$service:$state:$readiness" in
+        *:exited:*|*:dead:*|*:restarting:*|*:*:unhealthy)
+          startup_failed "$service failed startup (state=$state, readiness=$readiness)" "$service" ;;
+        *:running:healthy|queue:running:*|gateway:running:*) ;;
+        *) pending+=("$service") ;;
+      esac
+    done <<< "$states"
+    [ "${#pending[@]}" -gt 0 ] || break
+    (( SECONDS < deadline )) || startup_failed "Timed out waiting for ${pending[*]}" "${pending[@]}"
+    sleep 1
+  done
+
   web_status="$(docker compose --env-file .env -p "$project" exec -T web curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/up)"
   [ "$web_status" = 200 ] || {
     echo "web /up returned $web_status, expected 200" >&2

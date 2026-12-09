@@ -1,5 +1,6 @@
 <?php
 
+use Symfony\Component\Process\Process;
 use Symfony\Component\Yaml\Yaml;
 
 function selfHostedFile(string $path): string
@@ -53,7 +54,12 @@ test('without a domain the installer uses a name made from the server’s addres
     preg_match_all('/^(?:is_ipv4|ip_domain)\(\) .*$/m', $script, $functions);
     expect($functions[0])->toHaveCount(2);
 
-    $run = fn (string $call): string => trim((string) shell_exec('bash -c '.escapeshellarg(implode("\n", $functions[0])."\n".$call)));
+    $run = function (string $call) use ($functions): string {
+        $bash = new Process(['bash', '-s']);
+        $bash->setInput(implode("\n", $functions[0])."\n".$call."\n");
+
+        return trim($bash->mustRun()->getOutput());
+    };
 
     expect($run('ip_domain 203.0.113.10'))->toBe('203-0-113-10.sslip.io')
         ->and($run('ip_domain 2a01:4f8:c17:b8f::2'))->toBe('2a01-4f8-c17-b8f--2.sslip.io')
@@ -80,6 +86,12 @@ test('the panel services reap child processes and scheduler health is observable
         ->and($compose['services']['scheduler']['healthcheck']['test'])->toContain('/app/docker/self-hosted/scheduler-healthcheck.php')
         ->and(selfHostedFile('docker/self-hosted/scheduler-healthcheck.php'))->toContain('SchedulerHeartbeat::KEY')->toContain('Cache::get')
         ->and(selfHostedFile('docker/self-hosted/compose.yaml'))->toContain("DAEMON_COMMANDS_ENABLED: '\${DAEMON_COMMANDS_ENABLED:-true}'");
+});
+
+test('the community image smoke checks readiness after starting Compose', function () {
+    expect(selfHostedFile('.github/scripts/smoke-community-image.sh'))
+        ->toContain('up -d', 'docker inspect --format')
+        ->not->toMatch('/\bup\b[^\n]* --wait\b/');
 });
 
 test('self-hosted ports bind through variables while internal panel traffic uses plain HTTP', function () {
