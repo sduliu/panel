@@ -26,6 +26,7 @@ use App\Support\Machines\Readme\MachineReadmes;
 use App\Support\Machines\SshAccess;
 use App\Support\ScheduledTasks;
 use App\Support\ServiceTemplates\ServiceTemplateCatalog;
+use App\Support\ServiceWebsites\ServiceWebsites;
 use App\Support\Tags\Tags;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\RedirectResponse;
@@ -71,11 +72,15 @@ class MachineController extends Controller
             ? (string) $request->query('range')
             : '24h';
         $seesConsole = Gate::allows('manageMachines', $workspace);
+        $resource = (new MachineResource($machine))->resolve();
+        if (isset($resource['inventory'])) {
+            $resource['inventory']['services'] = (new ServiceWebsites($machine))->withPreviews($resource['inventory']['services']);
+        }
 
         return Inertia::render('workspace/MachineShow', [
             'workspace' => $workspace->toPageProps(),
             'machine' => [
-                ...(new MachineResource($machine))->resolve(),
+                ...$resource,
                 'firewall' => Firewall::view($machine),
                 'serviceStats' => (object) $machine->serviceStatsNow(),
                 'otherProcesses' => $machine->otherProcessesNow(),

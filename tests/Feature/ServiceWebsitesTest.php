@@ -92,3 +92,14 @@ test('workspace members get website links and monitor summaries for their worksp
     expect($lookups)->toBe(1);
     $this->get($foreign->url('/websites'))->assertForbidden();
 });
+
+test('machine and workspace service lists include only the primary website and its count', function () {
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $machine = serviceWebsiteMachine($workspace);
+    $primary = ['url' => 'http://portal.example.com:8080/admin#tab', 'count' => 3];
+
+    $this->actingAs($workspace->owner)->get($workspace->url('/services'))
+        ->assertInertia(fn (Assert $page) => $page->where('services.0.website', $primary));
+    $this->get($workspace->url('/machines/'.$machine->id.'/services'))
+        ->assertInertia(fn (Assert $page) => $page->where('machine.inventory.services.0.website', $primary));
+});

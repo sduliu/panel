@@ -14,6 +14,7 @@ import {
 } from '@/components/machines/serviceFormat';
 import type { Service, ServiceStat } from '@/components/machines/serviceFormat';
 import ServiceLogo from '@/components/machines/ServiceLogo.vue';
+import PrimaryWebsiteLink from '@/components/websites/PrimaryWebsiteLink.vue';
 import { onWorkspace } from '@/lib/workspaceRoute';
 import machinesRoutes from '@/routes/workspace/machines';
 
@@ -45,9 +46,8 @@ const href = computed(
 </script>
 
 <template>
-    <Link
-        :href="href"
-        class="w-full px-4 py-2.5 text-left text-[13px]/4 transition-colors hover:bg-(--ds-row-hover) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ds-ring)"
+    <div
+        class="relative w-full px-4 py-2.5 text-left text-[13px]/4 transition-colors hover:bg-(--ds-row-hover)"
         :class="
             machineName === undefined
                 ? serviceColumns
@@ -76,7 +76,7 @@ const href = computed(
                         ),
                     })
                 "
-                class="flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--ds-ring)"
+                class="relative z-10 flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--ds-ring)"
                 :class="
                     selected
                         ? 'bg-(--ds-inverse)'
@@ -109,13 +109,22 @@ const href = computed(
                 :icon-url="service.icon"
             />
             <span class="flex min-w-0 flex-col gap-0.5">
-                <span class="truncate font-medium">
-                    {{
-                        service.label ??
-                        service.app ??
-                        service.found ??
-                        service.name
-                    }}
+                <span class="flex min-w-0 items-center gap-1.5">
+                    <Link
+                        :href="href"
+                        class="truncate font-medium after:absolute after:inset-0 focus-visible:underline"
+                    >
+                        {{
+                            service.label ??
+                            service.app ??
+                            service.found ??
+                            service.name
+                        }}
+                    </Link>
+                    <PrimaryWebsiteLink
+                        v-if="service.website"
+                        :website="service.website"
+                    />
                 </span>
                 <span class="truncate text-xs text-(--ds-text-muted)">
                     <template v-if="service.label"
@@ -200,5 +209,5 @@ const href = computed(
             class="size-4 justify-self-end text-(--ds-text-muted)"
             role="cell"
         />
-    </Link>
+    </div>
 </template>
