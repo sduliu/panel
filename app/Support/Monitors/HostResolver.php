@@ -73,13 +73,15 @@ class HostResolver
 
     private function permits(string $ip, bool $private): bool
     {
-        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
-            return false;
-        }
         if ($private) {
-            return true;
+            return filter_var($ip, FILTER_VALIDATE_IP) !== false;
         }
 
+        return self::publicIp($ip);
+    }
+
+    public static function publicIp(string $ip): bool
+    {
         return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false
             && ! IpUtils::checkIp($ip, self::BLOCKED);
     }
