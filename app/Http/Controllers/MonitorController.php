@@ -9,6 +9,7 @@ use App\Models\StatusIncident;
 use App\Models\Workspace;
 use App\Models\WorkspaceStatusPage;
 use App\Support\Activity\ActivityLine;
+use App\Support\Audit\AuditContext;
 use App\Support\Audit\Audited;
 use App\Support\Audit\NotAudited;
 use App\Support\Deploys\AppReleases;
@@ -21,10 +22,13 @@ use App\Support\Monitors\MonitorReport;
 use App\Support\Monitors\MonitorRunner;
 use App\Support\Monitors\MonitorSettings;
 use App\Support\Monitors\TelegramAlerts;
+use App\Support\ServiceWebsites\WebsiteAddress;
+use App\Support\ServiceWebsites\WebsiteMonitors;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -171,23 +175,45 @@ class MonitorController extends Controller
     }
 
     #[Audited]
-    public function store(Request $request, Workspace $workspace, MonitorRunner $runner): RedirectResponse
+    public function store(Request $request, Workspace $workspace, MonitorRunner $runner): RedirectResponse|JsonResponse
     {
         Gate::authorize('manageMachines', $workspace);
 
-        if (($full = MonitorSettings::limitReached($workspace)) !== null) {
+        $json = $request->expectsJson();
+        if (! $json && ($full = MonitorSettings::limitReached($workspace)) !== null) {
             throw ValidationException::withMessages(['name' => $full]);
         }
+        $data = $this->validated($request, $workspace);
+        $monitor = DB::transaction(function () use ($workspace, $data, $json) {
+            // Serialize the quota check and website shortcuts across simultaneous clicks.
+            Workspace::query()->whereKey($workspace->id)->lockForUpdate()->firstOrFail(['id']);
+            if ($json && $data['type'] === 'http' && ($address = WebsiteAddress::parse($data['url'])) !== null) {
+                $existing = (new WebsiteMonitors($workspace))->find($address->url, $data['machine_id']);
+                if ($existing !== null) {
+                    AuditContext::nothingChanged();
 
-        $monitor = $workspace->monitors()->create([
-            ...$this->validated($request, $workspace),
-            'status' => 'pending',
-            'next_check_at' => now(),
-        ]);
+                    return $existing;
+                }
+            }
+            if (($full = MonitorSettings::limitReached($workspace)) !== null) {
+                throw ValidationException::withMessages(['name' => $full]);
+            }
+            $monitor = $workspace->monitors()->create([...$data, 'status' => 'pending', 'next_check_at' => now()]);
+            Activity::record($workspace, 'monitor.add', $monitor->name, $monitor->machine, meta: ['target' => $monitor->target()]);
 
-        Activity::record($workspace, 'monitor.add', $monitor->name, $monitor->machine, meta: ['target' => $monitor->target()]);
+            return $monitor;
+        }, attempts: 3);
 
-        defer(fn () => $runner->run(collect([$monitor->fresh(['workspace'])])));
+        if ($monitor->wasRecentlyCreated) {
+            defer(fn () => $runner->run(collect([$monitor->fresh(['workspace'])])));
+        }
+        if ($json) {
+            $created = $monitor->wasRecentlyCreated;
+
+            return response()->json([
+                'monitor' => WebsiteMonitors::summary($workspace, $created ? $monitor->refresh() : $monitor),
+            ], $created ? 201 : 200);
+        }
 
         return to_route('workspace.monitors.show', ['workspace' => $workspace->slug, 'monitor' => $monitor->id]);
     }

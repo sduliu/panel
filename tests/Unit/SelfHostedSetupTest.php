@@ -1,5 +1,6 @@
 <?php
 
+use Symfony\Component\Process\Process;
 use Symfony\Component\Yaml\Yaml;
 
 function selfHostedFile(string $path): string
@@ -53,7 +54,12 @@ test('without a domain the installer uses a name made from the server’s addres
     preg_match_all('/^(?:is_ipv4|ip_domain)\(\) .*$/m', $script, $functions);
     expect($functions[0])->toHaveCount(2);
 
-    $run = fn (string $call): string => trim((string) shell_exec('bash -c '.escapeshellarg(implode("\n", $functions[0])."\n".$call)));
+    $run = function (string $call) use ($functions): string {
+        $bash = new Process(['bash', '-s']);
+        $bash->setInput(implode("\n", $functions[0])."\n".$call."\n");
+
+        return trim($bash->mustRun()->getOutput());
+    };
 
     expect($run('ip_domain 203.0.113.10'))->toBe('203-0-113-10.sslip.io')
         ->and($run('ip_domain 2a01:4f8:c17:b8f::2'))->toBe('2a01-4f8-c17-b8f--2.sslip.io')
@@ -78,4 +84,54 @@ test('the panel command moves an install to another domain', function () {
         ->toContain('set_env SERVEROS_DOMAIN "$name"')
         ->toContain('serveros-panel domain <name> [email]')
         ->and(selfHostedFile('docs/self-hosting.md'))->toContain('serveros-panel domain panel.example.com you@example.com');
+});
+
+test('the panel services reap child processes and scheduler health is observable', function () {
+    $compose = Yaml::parse(selfHostedFile('docker/self-hosted/compose.yaml'));
+
+    expect($compose['x-panel']['init'])->toBeTrue()
+        ->and($compose['services']['gateway']['init'])->toBeTrue()
+        ->and($compose['services']['scheduler']['healthcheck']['test'])->toContain('/app/docker/self-hosted/scheduler-healthcheck.php')
+        ->and(selfHostedFile('docker/self-hosted/scheduler-healthcheck.php'))->toContain('SchedulerHeartbeat::KEY')->toContain('Cache::get')
+        ->and(selfHostedFile('docker/self-hosted/compose.yaml'))->toContain("DAEMON_COMMANDS_ENABLED: '\${DAEMON_COMMANDS_ENABLED:-true}'");
+});
+
+test('the community image smoke checks readiness after starting Compose', function () {
+    expect(selfHostedFile('.github/scripts/smoke-community-image.sh'))
+        ->toContain('up -d', 'docker inspect --format')
+        ->toContain('CADDY_GLOBAL_OPTIONS=local_certs', 'GATEWAY_PANEL_CA=/gateway/panel-ca.crt')
+        ->not->toMatch('/\bup\b[^\n]* --wait\b/');
+});
+
+test('self-hosted ports bind through variables and the gateway uses the panel HTTPS alias', function () {
+    $compose = Yaml::parse(selfHostedFile('docker/self-hosted/compose.yaml'));
+
+    expect($compose['services']['web']['ports'][0])->toBe('${HTTP_BIND:+${HTTP_BIND}:}${HTTP_PORT:-80}:80')
+        ->and($compose['services']['gateway']['ports'][0])->toBe('${GATEWAY_BIND:+${GATEWAY_BIND}:}${GATEWAY_PORT:-8443}:8443')
+        ->and($compose['services']['gateway']['environment']['GATEWAY_PANEL_URL'])->toBe('${GATEWAY_PANEL_URL:-https://${SERVEROS_DOMAIN}}')
+        ->and($compose['services']['web']['networks']['default']['aliases'])->toContain('${SERVEROS_DOMAIN}')
+        ->and($compose['services']['gateway']['environment']['GATEWAY_PANEL_CA'])->toBe('${GATEWAY_PANEL_CA:-}')
+        ->and(implode("\n", $compose['services']['web']['ports']))->not->toMatch('/(?:^|:)8080(?:\/\w+)?$/m')
+        ->and(selfHostedFile('docker/self-hosted/Caddyfile'))->toContain('http://:8080 {
+	import panel
+}')
+        ->and(selfHostedFile('docker/self-hosted/install.sh'))->not->toContain('normalize_port_bindings')
+        ->toContain('HTTP_BIND:+')
+        ->toContain('set_env HTTP_PORT 127.0.0.1:18080')
+        ->toContain('ensure_gateway_port_compatible')
+        ->and(selfHostedFile('docker/self-hosted/serveros-panel'))->not->toContain('normalize_port_bindings')
+        ->toContain('adapt_port_config');
+});
+
+test('community images carry their upstream version so the panel updater can use them', function () {
+    $workflow = selfHostedFile('.github/workflows/community-image.yml');
+
+    expect($workflow)->toContain('upstream_version:')
+        ->toContain('UPSTREAM_VERSION: ${{ inputs.upstream_version }}')
+        ->toContain('--tag "$IMAGE:$UPSTREAM_VERSION"')
+        ->and(selfHostedFile('.github/scripts/smoke-community-image.sh'))->toContain('VERSION mismatch')
+        ->toContain('Disposable compose startup')
+        ->toContain('other-prefix')
+        ->and(selfHostedFile('docker/self-hosted/serveros-panel'))->toContain('docker manifest inspect "$candidate"')
+        ->toContain('carries $pulled, not ${version#v}');
 });

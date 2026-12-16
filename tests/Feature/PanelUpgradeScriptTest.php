@@ -27,6 +27,12 @@ beforeEach(function () {
     #!/usr/bin/env bash
     has() { case " $1 " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
     case "$1" in
+        manifest) has "$FAKE_DOCKER_REGISTRY" "${@: -1}" ;;
+        run)
+            case "${@: -1}" in
+                /app/VERSION) echo "${FAKE_DOCKER_VERSION:-3.12.0}" ;;
+                /app/docker/self-hosted/compose.yaml) echo 'ports: ${HTTP_BIND:+${HTTP_BIND}:}${HTTP_PORT:-80}:80' ;;
+            esac ;;
         pull)
             [ -z "$FAKE_DOCKER_RETRY_STATUS" ] || exit "$FAKE_DOCKER_RETRY_STATUS"
             has "$FAKE_DOCKER_REGISTRY" "${@: -1}" ;;
@@ -77,6 +83,24 @@ test('an upgrade to an image built on the server uses the one already here', fun
     expect($result->successful())->toBeTrue($result->errorOutput())
         ->and($result->output())->toContain('couldn\'t pull serveros/panel:3.12.0: using the one already here.')
         ->and(File::get("{$this->install}/.env"))->toContain('SERVEROS_IMAGE=serveros/panel:3.12.0');
+})->onlyOnLinux();
+
+test('a local versioned image takes precedence over a moving community tag and preserves the bind address', function () {
+    File::put("{$this->install}/.env", "SERVEROS_IMAGE=serveros/panel:zh-main\nHTTP_PORT=127.0.0.1:18080\n");
+    $result = upgradeTo('v3.12.0', local: 'serveros/panel:3.12.0');
+
+    expect($result->successful())->toBeTrue($result->errorOutput())
+        ->and(File::get("{$this->install}/.env"))->toContain('SERVEROS_IMAGE=serveros/panel:3.12.0', "HTTP_PORT=18080\n", 'HTTP_BIND=127.0.0.1');
+})->onlyOnLinux();
+
+test('the community tag must carry the requested version before port settings change', function () {
+    $env = "SERVEROS_IMAGE=serveros/panel:zh-main\nHTTP_PORT=127.0.0.1:18080\n";
+    File::put("{$this->install}/.env", $env);
+    $result = upgradeTo('4.1.0', registry: 'serveros/panel:zh-main');
+
+    expect($result->failed())->toBeTrue()
+        ->and($result->errorOutput())->toContain('carries 3.12.0, not 4.1.0')
+        ->and(File::get("{$this->install}/.env"))->toBe($env);
 })->onlyOnLinux();
 
 test('an upgrade to an image that is nowhere stops and leaves .env as it was', function () {

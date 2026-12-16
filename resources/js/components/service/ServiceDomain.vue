@@ -18,6 +18,11 @@ import {
 } from '@/components/integrations/cloudflare';
 import type { ExistingSiteRow } from '@/components/machines/ExistingSitesTraffic.vue';
 import type { ServiceApp } from '@/components/service/serviceTypes';
+import ServiceWebsiteLinks from '@/components/service/ServiceWebsiteLinks.vue';
+import type {
+    Website,
+    WebsiteMonitorSettings,
+} from '@/components/websites/websites';
 import { timeAgo } from '@/lib/timeAgo';
 import { toast } from '@/lib/toast';
 import { onWorkspace } from '@/lib/workspaceRoute';
@@ -31,6 +36,11 @@ const props = defineProps<{
     ports: number[];
     workspaceSlug: string;
     machineId: number;
+    serviceKey: string;
+    websiteLinks: string[];
+    websites: Website[];
+    websiteMonitorSettings: WebsiteMonitorSettings;
+    serviceName: string;
     canManage: boolean;
     online: boolean;
     cloudflare?: CloudflareApp | null;
@@ -360,6 +370,16 @@ const lastPurgeLine = computed(() => {
         </template>
 
         <div class="flex flex-col gap-3 px-[18px] pt-3 pb-3.5">
+            <ServiceWebsiteLinks
+                :urls="websiteLinks"
+                :websites="websites"
+                :monitor-settings="websiteMonitorSettings"
+                :service-name="serviceName"
+                :workspace-slug="workspaceSlug"
+                :machine-id="machineId"
+                :service-key="serviceKey"
+                :can-manage="canManage"
+            />
             <div v-if="app && domain" class="flex items-center gap-2.5">
                 <FilledIcon name="globe-fill" class="shrink-0 text-fg-muted" />
                 <div class="flex min-w-0 flex-1 flex-col">
@@ -536,6 +556,9 @@ const lastPurgeLine = computed(() => {
                         class="truncate text-[12px]/4 tracking-[-0.005em] text-fg-muted"
                         >{{ site.where }}</span
                     >
+                    <span class="text-[12px]/4 text-fg-muted">{{
+                        $t('Traffic log group; website links are listed above.')
+                    }}</span>
                 </div>
                 <span
                     v-if="index === 0 && port"
@@ -545,7 +568,7 @@ const lastPurgeLine = computed(() => {
             </div>
 
             <div
-                v-if="!domain && found.length === 0"
+                v-if="!domain && found.length === 0 && websites.length === 0"
                 class="flex items-center gap-2.5"
             >
                 <FilledIcon name="globe-fill" class="shrink-0 text-fg-faint" />

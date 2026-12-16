@@ -6,6 +6,7 @@ use App\Models\DaemonJob;
 use App\Models\Machine;
 use App\Models\Monitor;
 use App\Models\MonitorCheck;
+use App\Models\User;
 use App\Models\Workspace;
 use App\Notifications\MonitorAlert;
 use App\Support\Health\MachineWatcher;
@@ -94,6 +95,58 @@ test('a monitor is created, and its address is checked first', function () {
         ->assertSessionHasErrors('host');
     $this->actingAs($workspace->owner)->post(monitorsUrl($workspace), monitorPayload(['url' => 'ftp://shop.example.com']))
         ->assertSessionHasErrors('url');
+});
+
+test('JSON website shortcuts return a monitor and reuse the same HTTP target on retry', function () {
+    Http::fake(['*' => Http::response('ok')]);
+    $workspace = monitorWorkspace();
+    $machine = Machine::factory()->for($workspace)->create();
+    $payload = monitorPayload(['machine_id' => $machine->id]);
+    $this->actingAs($workspace->owner);
+    $response = $this->postJson(monitorsUrl($workspace), $payload)->assertCreated()
+        ->assertJsonPath('monitor.name', 'Shop')
+        ->assertJsonPath('monitor.status', 'pending')
+        ->assertJsonPath('monitor.paused', false)
+        ->assertJsonPath('monitor.lastResponseMs', null)
+        ->assertJsonPath('monitor.machineId', $machine->id);
+    $id = $response->json('monitor.id');
+    $response->assertJsonPath('monitor.href', monitorsUrl($workspace, '/monitors/'.$id));
+    $this->postJson(monitorsUrl($workspace), [...$payload, 'url' => 'https://SHOP.example.com:443/#status'])
+        ->assertOk()->assertJsonPath('monitor.id', $id);
+    expect($workspace->monitors()->count())->toBe(1)
+        ->and(Activity::query()->where('workspace_id', $workspace->id)->where('action', 'monitor.add')->count())->toBe(1);
+
+    // An explicit form submission still permits another check with a different policy.
+    $this->post(monitorsUrl($workspace), [...$payload, 'expected_status' => 204])
+        ->assertRedirect()->assertSessionHasNoErrors();
+    $this->postJson(monitorsUrl($workspace), [...$payload, 'url' => 'https://shop.example.com/health'])
+        ->assertCreated();
+    expect($workspace->monitors()->count())->toBe(3);
+});
+
+test('JSON website shortcuts check permission, machine ownership, target and quota', function () {
+    $workspace = monitorWorkspace(Plan::Essential);
+    $machine = Machine::factory()->for($workspace)->create();
+    $viewer = User::factory()->create();
+    $workspace->members()->attach($viewer, ['role' => 'viewer']);
+    $payload = monitorPayload(['machine_id' => $machine->id, 'interval' => 180]);
+    $url = monitorsUrl($workspace);
+    $this->actingAs($viewer)->postJson($url, $payload)->assertForbidden();
+    $this->actingAs($workspace->owner)->postJson($url, [...$payload, 'machine_id' => Machine::factory()->create()->id])
+        ->assertUnprocessable()->assertJsonValidationErrors('machine_id');
+    $this->postJson($url, [...$payload, 'url' => 'http://127.0.0.1'])
+        ->assertUnprocessable()->assertJsonValidationErrors('url');
+    $this->postJson($url, [...$payload, 'interval' => 30])
+        ->assertUnprocessable()->assertJsonValidationErrors('interval');
+    expect($workspace->monitors()->count())->toBe(0);
+    foreach (range(1, 10) as $i) {
+        makeMonitor($workspace, ['url' => "https://host{$i}.example.com"]);
+    }
+    $this->postJson($url, $payload)->assertUnprocessable()->assertJsonValidationErrors('name');
+    $this->get($workspace->url('/websites'))->assertInertia(fn (Assert $page) => $page
+        ->where('websiteMonitorSettings.canCreate', false)
+        ->where('websiteMonitorSettings.interval', 180)
+        ->where('websites', []));
 });
 
 test('the plan sets how many monitors and how often they check', function () {

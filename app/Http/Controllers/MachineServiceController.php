@@ -30,6 +30,7 @@ use App\Support\Deploys\ContainerNames;
 use App\Support\Deploys\DeployOnPush;
 use App\Support\Deploys\ImageDeploy;
 use App\Support\Deploys\ServiceLabels;
+use App\Support\Deploys\ServiceLinks;
 use App\Support\Deploys\SiteSwitches;
 use App\Support\Files\FileJobs;
 use App\Support\Integrations\Cloudflare\CloudflareDns;
@@ -41,6 +42,8 @@ use App\Support\Machines\ServiceClones;
 use App\Support\Projects\AppSettings;
 use App\Support\Projects\Placement;
 use App\Support\Projects\ProjectFacts;
+use App\Support\ServiceWebsites\ServiceWebsites;
+use App\Support\ServiceWebsites\WebsiteMonitors;
 use App\Support\Traffic\ExistingSites;
 use App\Support\Traffic\SiteTraffic;
 use App\Support\Traffic\TrafficSwitch;
@@ -95,6 +98,9 @@ class MachineServiceController extends Controller
             'workspace' => $workspace->toPageProps(),
             'machine' => (new MachineResource($machine))->resolve(),
             'service' => $found,
+            'websiteLinks' => ServiceLinks::for($machine, $found),
+            'websites' => fn () => (new WebsiteMonitors($workspace))->forLinks((new ServiceWebsites($machine))->links($found), $machine->id),
+            'websiteMonitorSettings' => fn () => WebsiteMonitors::settings($workspace),
             'brand' => $deploy === null ? null : app(ProjectFacts::class)->kindOf($deploy),
             'stack' => self::stack($workspace, $machine, $found, $linked),
             'linked' => $linked,
@@ -471,6 +477,27 @@ class MachineServiceController extends Controller
         }
 
         return back();
+    }
+
+    #[Audited]
+    public function updateLinks(Request $request, Workspace $workspace, Machine $machine, string $service): JsonResponse
+    {
+        abort_unless($machine->workspace_id === $workspace->id, 404);
+        Gate::authorize('manageMachines', $workspace);
+        $found = $this->find($machine, $service);
+        $data = $request->validate([
+            'urls' => ['present', 'array', 'max:20'],
+            'urls.*' => ['required', 'string', 'max:2048', 'url:http,https'],
+        ]);
+        $urls = array_values(array_unique($data['urls']));
+        if (ServiceLinks::for($machine, $found) === $urls) {
+            AuditContext::nothingChanged();
+        } else {
+            ServiceLinks::set($machine, $found, $urls);
+            Activity::record($workspace, 'service.links', ServiceLabels::display($machine, $found), $machine);
+        }
+
+        return response()->json(['urls' => ServiceLinks::for($machine, $found)]);
     }
 
     #[Audited]

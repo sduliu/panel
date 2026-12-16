@@ -237,9 +237,10 @@ final class ExistingSites
      * sites that pass requests on to an app.
      *
      * @param  array<string, mixed>  $service
+     * @param  list<Site>|null  $sites  the machine's sites, when matching a whole inventory
      * @return array{serves: bool, sites: list<Site>}
      */
-    public static function forService(Machine $machine, array $service): array
+    public static function forService(Machine $machine, array $service, ?array $sites = null): array
     {
         if (is_string($service['app'] ?? null)) {
             return ['serves' => false, 'sites' => []];
@@ -247,7 +248,7 @@ final class ExistingSites
         if (! self::available($machine)) {
             return ['serves' => self::serverOf($service) !== null, 'sites' => []];
         }
-        $all = self::all($machine);
+        $all = $sites ?? self::all($machine);
         $own = array_values(array_filter($all, fn (array $site) => self::serves($service, $site)));
         if ($own !== []) {
             return ['serves' => true, 'sites' => $own];
