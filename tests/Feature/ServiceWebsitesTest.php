@@ -170,6 +170,16 @@ test('only aliases of the same backend endpoint share a directory group and serv
         }));
 });
 
+test('website aliases are rendered in a floating list outside the directory table', function () {
+    $page = file_get_contents(resource_path('js/pages/workspace/Websites.vue'));
+    $domains = file_get_contents(resource_path('js/components/websites/WebsiteDomains.vue'));
+
+    expect($page)->toContain('<WebsiteDomains', ':websites="group"')
+        ->not->toContain('expanded ? group');
+    expect($domains)->toContain('<PopoverPortal>', '<PopoverContent', 'v-for="item in websites"', '<WebsiteMonitorAction')
+        ->not->toContain('<DashTr');
+});
+
 test('directory entries are scoped to a machine and can be renamed, annotated and removed independently', function () {
     $workspace = Workspace::factory()->create();
     $first = Machine::factory()->for($workspace)->create(['name' => 'empty']);
