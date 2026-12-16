@@ -28,6 +28,7 @@ export type WebsiteMonitorSettings = {
 export type WebsiteRow = Website & {
     domainGroup: string | null;
     iconUrl: string | null;
+    iconPending: boolean;
     machineId: number;
     machineName: string;
     name: string;

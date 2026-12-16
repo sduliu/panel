@@ -2,7 +2,7 @@
 import { Head, Link, router } from '@inertiajs/vue3';
 import { Plus, Pencil } from '@lucide/vue';
 import { trans } from 'laravel-vue-i18n';
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import DashButton from '@/components/dash/DashButton.vue';
 import { answerError } from '@/components/integrations/cloudflare';
 import DashTable from '@/components/dash/DashTable.vue';
@@ -96,6 +96,24 @@ const rows = computed(() => {
 
 const selected = ref<string[]>([]);
 const running = ref(false);
+let iconRefresh: ReturnType<typeof setTimeout>;
+let refreshAttempts = 0;
+watch(
+    () => props.websites,
+    (websites) => {
+        clearTimeout(iconRefresh);
+        if (!websites.some((website) => website.iconPending)) {
+            refreshAttempts = 0;
+            return;
+        }
+        if (refreshAttempts >= 4) return;
+        iconRefresh = setTimeout(() => {
+            if (!running.value) router.reload({ only: ['websites'] });
+        }, 3000 * ++refreshAttempts);
+    },
+    { immediate: true },
+);
+onBeforeUnmount(() => clearTimeout(iconRefresh));
 const progress = ref('');
 const failures = ref<string[]>([]);
 const skipped = ref(0);

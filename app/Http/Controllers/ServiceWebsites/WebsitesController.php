@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\ServiceWebsites;
 
+use App\Jobs\RefreshWebsiteIcon;
 use App\Models\Activity;
 use App\Models\Machine;
 use App\Models\Workspace;
@@ -14,6 +15,7 @@ use App\Support\ServiceWebsites\WebsiteMonitors;
 use App\Support\Traffic\ExistingSites;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
@@ -97,6 +99,8 @@ final class WebsitesController
     {
         $monitors = new WebsiteMonitors($workspace);
         $rows = [];
+        $icons = [];
+        $keys = [];
         foreach ($machines as $machine) {
             foreach ((new ServiceWebsites($machine))->directory() as $target => $row) {
                 $service = $row['service'];
@@ -110,10 +114,19 @@ final class WebsitesController
                     $machine->id, $key, $url['scheme'], $url['port'] ?? null,
                     $url['path'] ?? '', $url['query'] ?? null,
                 ], JSON_THROW_ON_ERROR) : null;
+                $icon = $backend ? $service['icon'] : null;
+                $link = $row['link'];
+                if ($icon === null && $link['canMonitor'] && parse_url($target, PHP_URL_PORT) === null) {
+                    $origin = parse_url($target, PHP_URL_SCHEME).'://'.$link['host'];
+                    $job = new RefreshWebsiteIcon($origin);
+                    $keys[count($rows)] = $job->uniqueId();
+                    $icons[$job->uniqueId()] = $job;
+                }
                 $rows[] = [
                     ...$monitors->forLinks([$row['link']], $machine->id)[0],
                     'domainGroup' => $group,
-                    'iconUrl' => $backend ? $service['icon'] : null,
+                    'iconUrl' => $icon,
+                    'iconPending' => false,
                     'machineId' => $machine->id,
                     'machineName' => $machine->name,
                     'name' => $entry['name'] ?? $row['name'],
@@ -124,6 +137,19 @@ final class WebsitesController
                     'serviceHref' => $key === null ? null : route('workspace.machines.services.show', ['workspace' => $workspace->slug, 'machine' => $machine->id, 'service' => $key]),
                 ];
             }
+        }
+
+        $cached = Cache::many(array_keys($icons));
+        $async = config('queue.default') !== 'sync';
+        $now = now()->timestamp;
+        foreach ($icons as $key => $job) {
+            if ($async && ($cached[$key]['refresh'] ?? 0) <= $now) {
+                dispatch($job);
+            }
+        }
+        foreach ($keys as $index => $key) {
+            $rows[$index]['iconUrl'] = $cached[$key]['url'] ?? null;
+            $rows[$index]['iconPending'] = $async && ! isset($cached[$key]);
         }
 
         return $rows;

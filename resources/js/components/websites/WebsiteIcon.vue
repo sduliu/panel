@@ -4,12 +4,7 @@ import type { WebsiteRow } from './websites';
 
 const props = defineProps<{ website: WebsiteRow }>();
 const failed = ref('');
-const icon = computed(() => {
-    const { iconUrl, url, canMonitor } = props.website;
-    if (iconUrl) return iconUrl;
-    if (!canMonitor || !url.startsWith('https://')) return '';
-    return new URL('/favicon.ico?v=1', url).href;
-});
+const icon = computed(() => props.website.iconUrl);
 const colors = [
     'bg-blue-500/15 text-blue-700 dark:text-blue-300',
     'bg-violet-500/15 text-violet-700 dark:text-violet-300',
@@ -40,10 +35,8 @@ const color = computed(() => {
             :key="icon"
             :src="icon"
             alt=""
-            loading="lazy"
-            referrerpolicy="no-referrer"
             class="size-5 rounded object-contain"
-            @error="failed = icon"
+            @error="failed = icon ?? ''"
         />
         <template v-else>{{
             Array.from(website.name)[0]?.toUpperCase()
