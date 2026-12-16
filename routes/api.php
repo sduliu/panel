@@ -14,6 +14,7 @@ use App\Http\Controllers\GitHubWebhookController;
 use App\Http\Controllers\GitLabWebhookController;
 use App\Http\Controllers\MetricsController;
 use App\Http\Controllers\N8nCallbackController;
+use App\Http\Controllers\ServiceWebsites\WebsiteReportController;
 use App\Http\Controllers\TelegramWebhookController;
 use App\Http\Controllers\WorkflowController;
 use App\Http\Controllers\WorkspaceDomainController;
@@ -25,6 +26,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
 Route::post('daemon/enrol', DaemonEnrolController::class)->middleware('throttle:20,1');
+Route::post('website-reports/{uid}', WebsiteReportController::class)->whereUuid('uid')->middleware('throttle:60,1');
 Route::get('daemon/releases/latest', [DaemonReleaseController::class, 'latest'])->middleware('throttle:60,1');
 Route::post('daemon/releases', [DaemonReleaseController::class, 'store'])->middleware('throttle:20,1');
 Route::put('daemon/releases/{version}/{file}', [DaemonReleaseController::class, 'upload'])->middleware('throttle:20,1');

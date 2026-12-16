@@ -5,9 +5,11 @@ use App\Models\Machine;
 use App\Models\Monitor;
 use App\Models\User;
 use App\Models\Workspace;
+use App\Support\ServiceWebsites\WebsiteReport;
 use App\Support\Traffic\ExistingSites;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia as Assert;
 
 function serviceWebsiteMachine(Workspace $workspace, string $name = 'edge', ?string $hostedBy = null): Machine
@@ -28,6 +30,62 @@ function serviceWebsiteMachine(Workspace $workspace, string $name = 'edge', ?str
         'service_links' => ['container:portal' => ['http://PORTAL.example.com:8080/admin#tab', 'http://portal.example.com:8080/admin#settings', 'https://portal.example.com/health']],
     ]);
 }
+
+test('signed machine routes link to their containers, expire and respect manual links', function () {
+    config(['serveros.edition' => 'self-hosted']);
+    $workspace = Workspace::factory()->create();
+    $machine = serviceWebsiteMachine($workspace);
+    $service = $machine->inventory['services'][0];
+    $machine->forceFill([
+        'uid' => (string) Str::uuid(),
+        'inventory' => ['services' => [
+            $service,
+            [...$service, 'name' => 'api', 'key' => 'docker:456def', 'details' => ['image' => 'vendor/cli-proxy-api:latest']],
+        ]],
+        'traffic_sites' => null,
+        'service_links' => ['container:portal' => ['https://manual.example.com']],
+    ])->save();
+
+    $url = '/api/website-reports/'.$machine->uid;
+    $routes = [
+        ['container' => 'portal', 'url' => 'https://node.tail123.ts.net:8443/', 'via' => 'tailscale'],
+        ['container' => 'portal', 'url' => 'https://portal.example.com', 'via' => 'cloudflare'],
+        ['container' => 'portal', 'url' => 'https://www.example.com', 'via' => 'cloudflare'],
+        ['container' => 'portal', 'url' => 'https://manual.example.com/', 'via' => 'cloudflare'],
+        ['container' => 'api', 'url' => 'http://100.70.0.1:8317', 'via' => 'docker'],
+        ['container' => 'gone', 'url' => 'http://100.70.0.1:9090', 'via' => 'docker'],
+    ];
+    $send = function (array $routes, int $at) use ($url, $machine) {
+        $body = compact('at', 'routes');
+
+        return $this->postJson($url, $body, [
+            'X-Website-Signature' => hash_hmac('sha256', json_encode($body, JSON_THROW_ON_ERROR), WebsiteReport::signingKey($machine)),
+        ]);
+    };
+    $now = now()->timestamp;
+    $this->postJson($url, [])->assertForbidden();
+    $send($routes, $now - 121)->assertForbidden();
+    $send([[...$routes[0], 'url' => 'javascript:void(0)']], $now)->assertUnprocessable();
+    $send($routes, $now)->assertNoContent();
+    $send([], $now - 1)->assertNoContent();
+    $this->actingAs($workspace->owner)->get($workspace->url('/websites'))->assertInertia(fn (Assert $page) => $page
+        ->has('websites', 5)
+        ->where('websites.0.source', 'manual')
+        ->where('websites.1.url', 'https://node.tail123.ts.net:8443')
+        ->where('websites.1.name', 'Customer portal')
+        ->where('websites.1.canMonitor', false)
+        ->where('websites.2.via', 'cloudflare')
+        ->where('websites.2.canMonitor', true)
+        ->where('websites.4.name', 'CLIProxyAPI')
+        ->where('websites.4.isApi', true)
+        ->where('websites.4.canMonitor', false)
+        ->where('websites', fn ($rows) => $rows[2]['domainGroup'] === $rows[3]['domainGroup']));
+    $send([], $now + 1)->assertNoContent();
+    expect(WebsiteReport::byContainer($machine))->toBeEmpty();
+    $send($routes, $now + 2)->assertNoContent();
+    $this->travel(21)->minutes();
+    expect(WebsiteReport::byContainer($machine))->toBeEmpty();
+});
 
 test('website discovery merges aliases with manual links without persisting discovered names', function () {
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();

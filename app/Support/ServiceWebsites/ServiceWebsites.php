@@ -11,16 +11,20 @@ use App\Support\Traffic\ExistingSites;
 /**
  * @phpstan-import-type Site from ExistingSites
  *
- * @phpstan-type Website array{url: string, host: string, source: 'manual'|'discovered', canMonitor: bool}
+ * @phpstan-type Website array{url: string, host: string, source: 'manual'|'discovered', canMonitor: bool, via?: string}
  */
 final class ServiceWebsites
 {
     /** @var list<Site> */
     private readonly array $sites;
 
+    /** @var array<string, list<array{container: string, url: string, via: string}>> */
+    private readonly array $routes;
+
     public function __construct(private readonly Machine $machine)
     {
         $this->sites = ExistingSites::available($machine) ? ExistingSites::all($machine) : [];
+        $this->routes = WebsiteReport::byContainer($machine);
     }
 
     /**
@@ -43,6 +47,13 @@ final class ServiceWebsites
         $name = strtolower((string) ($service['name'] ?? ''));
         if (ExistingSites::containerOf($service) === null && in_array($name, ['docker', 'dockerd', 'docker.service', 'docker.socket', 'nginx-ui', 'nginx-ui.service'], true)) {
             return array_values($links);
+        }
+        $container = ExistingSites::containerOf($service);
+        foreach ($this->routes[$container ?? ''] ?? [] as $route) {
+            $address = WebsiteAddress::parse($route['url']);
+            if ($address !== null) {
+                $links[$address->url] ??= [...self::link($address, 'discovered'), 'via' => $route['via']];
+            }
         }
         $matches = ExistingSites::forService($this->machine, $service, $this->sites);
         $sites = $matches['sites'];
@@ -96,7 +107,10 @@ final class ServiceWebsites
             foreach ($this->links($service) as $link) {
                 $target = WebsiteAddress::target($link['url']);
                 $name = ServiceLabels::display($this->machine, $service);
-                $rank = $link['source'] === 'manual' ? 5 : 0;
+                $rank = isset($link['via']) ? 4 : 0;
+                if ($link['source'] === 'manual') {
+                    $rank = 5;
+                }
                 $config = null;
                 foreach ($byHost[$link['host']] ?? [] as $site) {
                     if (ExistingSites::serves($service, $site)) {

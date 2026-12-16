@@ -111,11 +111,22 @@ final class WebsitesController
                     && ($row['link']['source'] === 'discovered' || ExistingSites::serverOf($service) === null);
                 $url = $backend ? parse_url($target) : null;
                 $group = isset($url['scheme']) ? json_encode([
-                    $machine->id, $key, $url['scheme'], $url['port'] ?? null,
+                    $machine->id, $key, $row['link']['canMonitor'], $url['scheme'], $url['port'] ?? null,
                     $url['path'] ?? '', $url['query'] ?? null,
                 ], JSON_THROW_ON_ERROR) : null;
                 $icon = $backend ? $service['icon'] : null;
                 $link = $row['link'];
+                $image = preg_split('/[:@]/', basename((string) ($service['details']['image'] ?? '')))[0] ?? '';
+                $name = $row['name'];
+                if (isset($link['via']) && ! isset($service['label'])) {
+                    $name = match ($image) {
+                        'serveros-panel' => 'ServerOS',
+                        'komari' => 'Komari',
+                        'cpa-manager-plus' => 'CPA Manager Plus',
+                        'cli-proxy-api' => 'CLIProxyAPI',
+                        default => $name,
+                    };
+                }
                 if ($icon === null && $link['canMonitor'] && parse_url($target, PHP_URL_PORT) === null) {
                     $origin = parse_url($target, PHP_URL_SCHEME).'://'.$link['host'];
                     $job = new RefreshWebsiteIcon($origin);
@@ -124,12 +135,13 @@ final class WebsitesController
                 }
                 $rows[] = [
                     ...$monitors->forLinks([$row['link']], $machine->id)[0],
+                    'isApi' => $image === 'cli-proxy-api',
                     'domainGroup' => $group,
                     'iconUrl' => $icon,
                     'iconPending' => false,
                     'machineId' => $machine->id,
                     'machineName' => $machine->name,
-                    'name' => $entry['name'] ?? $row['name'],
+                    'name' => $entry['name'] ?? $name,
                     'customName' => $entry['name'] ?? null,
                     'note' => $entry['note'] ?? null,
                     'standalone' => $entry['standalone'] ?? false,

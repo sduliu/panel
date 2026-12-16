@@ -390,9 +390,32 @@ async function monitorSelected() {
                         >{{ row.url }} ↗</a
                     >
                 </DashTd>
-                <DashTd>{{
-                    row.source === 'manual' ? $t('Manual') : $t('Discovered')
-                }}</DashTd>
+                <DashTd>
+                    <div class="flex flex-col items-start gap-0.5">
+                        <span v-if="row.via === 'cloudflare'"
+                            >Cloudflare Tunnel</span
+                        >
+                        <span v-else-if="row.via === 'tailscale'"
+                            >Tailscale Serve</span
+                        >
+                        <span v-else-if="row.via === 'docker'">Docker</span>
+                        <span v-else>{{
+                            row.source === 'manual'
+                                ? $t('Manual')
+                                : $t('Discovered')
+                        }}</span>
+                        <span class="text-xs text-fg-muted">
+                            {{
+                                row.canMonitor
+                                    ? $t('Public website')
+                                    : $t('Private website')
+                            }}
+                            <template v-if="row.isApi">
+                                · {{ $t('API') }}</template
+                            >
+                        </span>
+                    </div>
+                </DashTd>
                 <DashTd>
                     <WebsiteMonitorAction
                         :website="row"

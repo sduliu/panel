@@ -26,6 +26,8 @@ export type WebsiteMonitorSettings = {
 };
 
 export type WebsiteRow = Website & {
+    via?: 'docker' | 'cloudflare' | 'tailscale';
+    isApi: boolean;
     domainGroup: string | null;
     iconUrl: string | null;
     iconPending: boolean;

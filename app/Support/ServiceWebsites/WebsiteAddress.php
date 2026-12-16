@@ -83,6 +83,6 @@ final readonly class WebsiteAddress
             return HostResolver::publicIp($ip);
         }
 
-        return str_contains($this->host, '.') && ! preg_match('/(?:^|\.)(?:localhost|local|internal|lan|home\.arpa|test|invalid)$/', $this->host);
+        return str_contains($this->host, '.') && ! preg_match('/(?:^|\.)(?:localhost|local|internal|lan|home\.arpa|test|invalid|ts\.net)$/', $this->host);
     }
 }
