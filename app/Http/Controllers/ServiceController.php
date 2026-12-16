@@ -10,6 +10,7 @@ use App\Models\Workspace;
 use App\Support\DaemonJobQueue;
 use App\Support\Deploys\AppReleases;
 use App\Support\ServiceTemplates\ServiceTemplateCatalog;
+use App\Support\ServiceWebsites\ServiceWebsites;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Inertia\Inertia;
@@ -24,7 +25,7 @@ class ServiceController extends Controller
 
         return Inertia::render('workspace/Services', [
             'workspace' => $workspace->toPageProps(),
-            'services' => $machines->flatMap(fn (Machine $machine) => collect(AppReleases::visible($machine))
+            'services' => $machines->flatMap(fn (Machine $machine) => collect((new ServiceWebsites($machine))->withPreviews(AppReleases::visible($machine)))
                 ->filter(fn (array $service) => isset($service['key']))
                 ->map(fn (array $service) => [
                     ...$service,

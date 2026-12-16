@@ -22,6 +22,7 @@ import {
 } from '@/components/services/serviceList';
 import type { ListMachine } from '@/components/services/serviceList';
 import TreeGuide from '@/components/services/TreeGuide.vue';
+import PrimaryWebsiteLink from '@/components/websites/PrimaryWebsiteLink.vue';
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -90,6 +91,10 @@ const quiet = computed(() => offline.value || !!service.hidden);
                             @click.stop
                             >{{ name }}</Link
                         >
+                        <PrimaryWebsiteLink
+                            v-if="service.website"
+                            :website="service.website"
+                        />
                         <span
                             v-if="!managed"
                             class="flex h-[18px] shrink-0 items-center rounded-[9px] border-[0.5px] border-edge-strong bg-surface-badge px-1.5 text-[11px]/3.5 font-medium text-fg-secondary dark:border-[#383838]"

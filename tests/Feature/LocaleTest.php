@@ -60,6 +60,28 @@ test('Hindi is offered, and its messages come in Hindi', function () {
         ->assertJsonPath('errors.locale.0', fn (string $message) => str_contains($message, 'आवश्यक'));
 });
 
+test('Korean is offered, and its messages come in Korean', function () {
+    $this->get('/login', ['Accept-Language' => 'ko-KR,ko;q=0.9,en;q=0.8'])
+        ->assertInertia(fn (Assert $page) => $page->where('locale', 'ko')->where('locales.ko', '한국어'));
+
+    $this->withCredentials()
+        ->withUnencryptedCookie(SetLocale::COOKIE, 'ko')
+        ->postJson('/locale', ['locale' => ''])
+        ->assertJsonPath('errors.locale.0', fn (string $message) => str_contains($message, '필수'));
+});
+
+test('no translation has text damaged in its encoding', function () {
+    foreach (glob(lang_path('*.json')) ?: [] as $file) {
+        $text = (string) file_get_contents($file);
+        $name = basename($file);
+
+        expect(mb_check_encoding($text, 'UTF-8'))->toBeTrue("{$name} isn’t valid UTF-8")
+            // What's left where a character was cut in half, and a curly quote read as Latin-1.
+            ->and(str_contains($text, "\u{FFFD}"))->toBeFalse("{$name} has a replacement character (U+FFFD)")
+            ->and(str_contains($text, 'â€'))->toBeFalse("{$name} has a curly quote read as Latin-1");
+    }
+});
+
 test('every language has the same strings as the others', function () {
     $keys = fn (string $code) => array_keys(json_decode((string) file_get_contents(lang_path("{$code}.json")), true));
     $spanish = $keys('es');

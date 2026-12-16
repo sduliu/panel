@@ -19,6 +19,10 @@ import {
 import type { ExistingSiteRow } from '@/components/machines/ExistingSitesTraffic.vue';
 import type { ServiceApp } from '@/components/service/serviceTypes';
 import ServiceWebsiteLinks from '@/components/service/ServiceWebsiteLinks.vue';
+import type {
+    Website,
+    WebsiteMonitorSettings,
+} from '@/components/websites/websites';
 import { timeAgo } from '@/lib/timeAgo';
 import { toast } from '@/lib/toast';
 import { onWorkspace } from '@/lib/workspaceRoute';
@@ -34,6 +38,9 @@ const props = defineProps<{
     machineId: number;
     serviceKey: string;
     websiteLinks: string[];
+    websites: Website[];
+    websiteMonitorSettings: WebsiteMonitorSettings;
+    serviceName: string;
     canManage: boolean;
     online: boolean;
     cloudflare?: CloudflareApp | null;
@@ -46,6 +53,9 @@ type Check = { status: 'ready' | 'missing' | 'proxied' | 'elsewhere' };
 const domain = computed(() => props.app?.domains[0] ?? null);
 const wildcard = computed(
     () => !!domain.value && !!props.app?.domains.includes(`*.${domain.value}`),
+);
+const others = computed(() =>
+    (props.app?.domains ?? []).slice(1).filter((d) => !d.startsWith('*.')),
 );
 const cloudflareDomains = computed(() =>
     (props.cloudflare?.domains ?? []).filter((entry) => entry.zone !== null),
@@ -346,7 +356,7 @@ const lastPurgeLine = computed(() => {
             />
             <DashButton
                 size="sm"
-                :label="domain ? $t('Change domain') : $t('Add domain')"
+                :label="domain ? $t('Edit domains') : $t('Add domain')"
                 :disabled="!app.canMove || !online"
                 :title="
                     app.canMove
@@ -362,6 +372,9 @@ const lastPurgeLine = computed(() => {
         <div class="flex flex-col gap-3 px-[18px] pt-3 pb-3.5">
             <ServiceWebsiteLinks
                 :urls="websiteLinks"
+                :websites="websites"
+                :monitor-settings="websiteMonitorSettings"
+                :service-name="serviceName"
                 :workspace-slug="workspaceSlug"
                 :machine-id="machineId"
                 :service-key="serviceKey"
@@ -407,6 +420,16 @@ const lastPurgeLine = computed(() => {
                     >{{ port }}</span
                 >
             </div>
+
+            <a
+                v-for="other in app ? others : []"
+                :key="'other-' + other"
+                :href="`${app?.https ? 'https' : 'http'}://${other}`"
+                target="_blank"
+                rel="noopener"
+                class="-mt-1 truncate pl-[26px] text-[12px]/4 tracking-[-0.005em] text-fg-tertiary hover:underline hover:underline-offset-4"
+                >{{ other }}</a
+            >
 
             <div
                 v-for="entry in cloudflareDomains"
@@ -545,9 +568,7 @@ const lastPurgeLine = computed(() => {
             </div>
 
             <div
-                v-if="
-                    !domain && found.length === 0 && websiteLinks.length === 0
-                "
+                v-if="!domain && found.length === 0 && websites.length === 0"
                 class="flex items-center gap-2.5"
             >
                 <FilledIcon name="globe-fill" class="shrink-0 text-fg-faint" />

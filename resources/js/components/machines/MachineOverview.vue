@@ -1,8 +1,14 @@
 <script setup lang="ts">
 import { trans } from 'laravel-vue-i18n';
-import { Link, router } from '@inertiajs/vue3';
+import { Link } from '@inertiajs/vue3';
 import { Check } from '@lucide/vue';
 import { computed } from 'vue';
+import type {
+    HeldBack,
+    MayRestart,
+    ScheduledInstall,
+    UpdateService,
+} from '@/lib/updateRestarts';
 import BrandLogo from '@/components/dash/BrandLogo.vue';
 import DashTray from '@/components/dash/DashTray.vue';
 import GaugeDial from '@/components/dash/GaugeDial.vue';
@@ -38,9 +44,7 @@ import type { MachineTailnet } from '@/components/integrations/tailscale';
 import OperationSteps from '@/components/integrations/OperationSteps.vue';
 import { operationActive } from '@/components/integrations/useOperation';
 import type { ServerAction } from '@/components/machines/server/MachineServerActions.vue';
-import { toast } from '@/lib/toast';
 import { onWorkspace } from '@/lib/workspaceRoute';
-import workspaceRoutes from '@/routes/workspace';
 import integrationRoutes from '@/routes/workspace/integrations';
 import activityRoutes from '@/routes/workspace/activity';
 import logsRoutes from '@/routes/workspace/logs';
@@ -79,7 +83,14 @@ export type MachineOverviewData = {
             from: string | null;
             to: string | null;
             security: boolean;
+            archs?: string[];
+            services?: UpdateService[] | null;
         }[];
+        restartsKnown?: boolean;
+        mayRestart?: MayRestart[];
+        protected?: string[];
+        heldBack?: HeldBack[];
+        scheduled?: ScheduledInstall[];
     };
     backup: { schedule: string; destination: string | null };
     backups: BackupRun[];
@@ -309,7 +320,7 @@ const volumes = computed(() => {
                 ? -1
                 : b.mount === '/'
                   ? 1
-                  : a.mount.localeCompare(b.mount),
+                  : b.total - a.total || a.mount.localeCompare(b.mount),
         )
         .slice(0, 3)
         .map((disk) => {
@@ -643,39 +654,6 @@ const cloudButtons = computed<{ key: ServerAction; label: string }[]>(() => [
         ? [{ key: 'snapshots' as const, label: trans('Snapshots') }]
         : []),
 ]);
-
-function resize(): void {
-    if (props.cloudServer?.can.includes('resize')) {
-        emit('server', 'resize');
-
-        return;
-    }
-    if (props.cloudServer) {
-        toast.info(
-            trans('ServerOS can’t resize this :provider server.', {
-                provider: props.cloudServer.integration.name,
-            }),
-        );
-
-        return;
-    }
-    toast.info(
-        trans(
-            'Connect its cloud account in Integrations to resize it from here.',
-        ),
-        {
-            action: {
-                label: trans('Open Integrations'),
-                onClick: () =>
-                    router.visit(
-                        onWorkspace(
-                            workspaceRoutes.integrations(props.workspaceSlug),
-                        ).url,
-                    ),
-            },
-        },
-    );
-}
 </script>
 
 <template>
@@ -1004,19 +982,22 @@ function resize(): void {
                 </dl>
                 <div
                     v-if="machine.facts?.interfaces?.length"
-                    class="flex flex-col"
+                    class="grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-6"
                 >
-                    <span class="text-[12px]/4 text-fg-tertiary">{{
-                        $t('Network interfaces')
-                    }}</span>
+                    <span
+                        class="col-span-2 pb-1 text-[12px]/4 text-fg-tertiary"
+                        >{{ $t('Network interfaces') }}</span
+                    >
                     <span
                         v-for="network in machine.facts.interfaces"
                         :key="network.name"
-                        class="flex gap-3 border-b-[0.5px] border-edge-row py-1.5 font-ui-mono text-[12px]/4 last:border-b-0"
+                        class="col-span-2 grid grid-cols-subgrid border-b-[0.5px] border-edge-row py-2 font-ui-mono text-[12px]/4 last:border-b-0"
                     >
-                        <span class="w-20 shrink-0 text-fg-secondary">{{
-                            network.name
-                        }}</span>
+                        <span
+                            class="truncate text-fg-secondary"
+                            :title="network.name"
+                            >{{ network.name }}</span
+                        >
                         <span class="min-w-0 truncate text-fg-tertiary">{{
                             network.addresses.join(', ') || $t('No address')
                         }}</span>
@@ -1142,9 +1123,10 @@ function resize(): void {
                         {{ $t('Usage') }}
                     </h2>
                     <button
+                        v-if="cloudServer?.can.includes('resize')"
                         type="button"
                         class="flex h-[26px] cursor-pointer items-center gap-1 rounded-[7px] border-[0.5px] border-edge-control bg-surface-control pr-[7px] pl-[9px] text-[12px]/4 font-medium text-fg-secondary hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-(--ds-ring)"
-                        @click="resize"
+                        @click="emit('server', 'resize')"
                     >
                         {{ $t('Resize') }}
                         <FilledIcon

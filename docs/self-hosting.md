@@ -9,7 +9,7 @@ You can run the ServerOS panel on your own server, with Docker. It's the same pa
 | The official image (`ghcr.io/serveroshq/panel`) | The open source panel, plus the paid features in the commercial `serveroshq/panel-ee` package | The panel is AGPL-3.0; panel-ee is under its own commercial license and runs as the free edition until you add a license |
 | Built from source (`serveroshq/panel`)          | The community edition: the open source panel only, with no paid code                          | AGPL-3.0                                                                                                                 |
 
-The install script uses the official image. Without a license key it works exactly like the community edition: the same features and limits. The paid features (single sign-on, SCIM, custom roles, your own domains, your own log storage and one status page for all your machines) turn on when you paste a key in Settings › License. There's nothing to reinstall or download.
+The install script uses the official image. Without a license key it works exactly like the community edition: the same features and limits. Single sign-on, SCIM and custom roles are free. The paid features (your own domains, your own log storage and one status page for all your machines) turn on when you paste a key in Settings › License. There's nothing to reinstall or download.
 
 Built from source, Settings › License says it's the community edition and how to switch: set `SERVEROS_IMAGE=ghcr.io/serveroshq/panel:latest` in `/opt/serveros/.env` (or run the install script again with `--image=ghcr.io/serveroshq/panel`), then `serveros-panel upgrade` (it backs up first; `docker compose pull && docker compose up -d` in `/opt/serveros` does the same without the backup). Your data stays. Then paste the key in the same place.
 
@@ -19,13 +19,17 @@ Built from source, Settings › License says it's the community edition and how 
 - A domain for the panel, like `panel.example.com`, and access to its DNS.
 - Ports 80 and 443 open (the panel, with free Let's Encrypt certificates) and 8443 (where your machines connect).
 
+On a home network with no public domain, see [On a home network without a domain](#on-a-home-network-without-a-domain) instead.
+
 The panel answers on the domain, and each workspace at a path on it (`panel.example.com/acme`). So before you install, add one DNS record pointing at the server:
 
 | Type | Name                | Value                |
 | ---- | ------------------- | -------------------- |
 | A    | `panel.example.com` | the server's address |
 
-(Add an AAAA record too if the server has IPv6.) The certificate is made the first time someone visits, so there's nothing to set up for it. To open workspaces on a different name, see [Workspace addresses](#workspace-addresses).
+(Add an AAAA record too if the server has IPv6.) That one record is all it needs: there's no wildcard record to add. The certificate is made the first time someone visits, so there's nothing to set up for it.
+
+No domain yet? Install without one (below) and the panel answers on a name made from the server's IP address, like `203-0-113-10.sslip.io`, until you [give it your own](#without-a-domain). To open workspaces on a different name, see [Workspace addresses](#workspace-addresses).
 
 ## Installing
 
@@ -46,10 +50,10 @@ Then ask: "Install ServerOS on my server." It asks where (a server you reach ove
 On the server:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/serveroshq/panel/main/docker/self-hosted/install.sh | sudo bash -s -- --domain=panel.example.com --email=you@example.com
+curl -fsSL https://serveros.com/panel.sh | sudo bash
 ```
 
-That runs the official image. Leave out `--domain` and `--email` and it asks for them. To read the script first, it's [docker/self-hosted/install.sh](../docker/self-hosted/install.sh); it does the same from a checkout (`sudo bash docker/self-hosted/install.sh --domain=… --email=…`).
+That runs the official image. It asks for the panel's domain and your email; to give them up front, end the command with `sudo bash -s -- --domain=panel.example.com --email=you@example.com`. To read the script first, it's [docker/self-hosted/install.sh](../docker/self-hosted/install.sh); it does the same from a checkout (`sudo bash docker/self-hosted/install.sh --domain=… --email=…`).
 
 To run the community edition instead, build it on the server (see [Building the community edition yourself](#building-the-community-edition-yourself)) and point the script at it with `--image` and `--version` (any name and tag you built it as):
 
@@ -59,7 +63,19 @@ docker build -f docker/self-hosted/Dockerfile -t serveros/panel:dev .
 sudo bash docker/self-hosted/install.sh --domain=panel.example.com --email=you@example.com --image=serveros/panel --version=dev
 ```
 
-To see whether a server is ready first, without changing anything: `curl -fsSL https://raw.githubusercontent.com/serveroshq/panel/main/docker/self-hosted/install.sh | bash -s -- --check`. It prints the system, memory, disk, Docker, which of ports 80, 443 and 8443 are taken, and the server's public address.
+#### Without a domain
+
+Press Enter when the script asks for the domain, or give it the server's IP address (`--domain=203.0.113.10`). Run where nobody can be asked, like a server template's first boot, it does the same by itself and needs no email. The panel then answers on a name made from the server's address, like `https://203-0-113-10.sslip.io`. [sslip.io](https://sslip.io) is a free service that points such a name at the address in it, so there's no DNS to set up. The certificate still comes from Let's Encrypt, which limits how many it gives out for sslip.io names each week across everyone who uses them, so now and then it takes a while to arrive.
+
+When you have a domain, add an A record for it pointing at the server, then run:
+
+```sh
+serveros-panel domain panel.example.com you@example.com
+```
+
+It restarts the panel on the new name and makes the gateway a certificate for it. Everyone signs in again at the new address. Do it before you connect machines if you can: a machine connected on the old name may need connecting again from Machines › Connect machine.
+
+To see whether a server is ready first, without changing anything: `curl -fsSL https://serveros.com/panel.sh | bash -s -- --check`. It prints the system, memory, disk, Docker, which of ports 80, 443 and 8443 are taken, and the server's public address.
 
 The script installs Docker if it isn't there, writes the settings to `/opt/serveros/.env` (with new keys and passwords), starts ServerOS and waits for it to answer. It takes a few minutes the first time. Its last lines show the setup code.
 
@@ -71,6 +87,35 @@ Then open `https://panel.example.com`, enter the code, and go through the steps:
 4. **Email.** Your SMTP server, with a test email before it's saved. You can skip it and come back to it later in `/opt/serveros/.env` (see [Email](#email)).
 5. **Your account and first workspace.** You're the owner of the install. Your account doesn't need its email checked, so you can sign in before email is set up.
 6. **Finish.** You land in your workspace, on a short welcome: what you run, what your machines collect, and the command to connect your first one. There's no plan step.
+
+#### Setting it up from a script
+
+A server template, or anything else that installs ServerOS with nobody at a browser, can do the web installer's part with one command once the install script has finished:
+
+```sh
+printf '%s' "$PASSWORD" | serveros-panel artisan install:owner --email=you@example.com --name="Your Name"
+```
+
+It makes the owner's account and their first workspace (named after them, or `--workspace="Acme"`), and the install is set up: the address sends people to sign in, not to the installer. Email stays as `.env` has it, so set it up there (see [Email](#email)) or later.
+
+The password is read from standard input, so it never shows in the process list. One line ending at its end is dropped, so `echo` works too. It's held to the same rules as the panel's own forms: 12 to 128 characters, with upper and lower case letters, a number and a symbol, and not one found in a known data leak.
+
+What it exits with tells a script what happened:
+
+| Exit | Meaning                                                                                |
+| ---- | -------------------------------------------------------------------------------------- |
+| `0`  | The owner and workspace are made.                                                      |
+| `1`  | Something else is wrong, like a missing or bad `--email` or `--name`. Nothing is made. |
+| `2`  | The password was refused. The reasons are printed. Nothing is made.                    |
+| `3`  | The install is set up already. Nothing changes, so running it twice is safe.           |
+
+To change a password later, without the reset email:
+
+```sh
+printf '%s' "$PASSWORD" | serveros-panel artisan user:password you@example.com
+```
+
+Same rules, and `2` when the password is refused (`1` when no account uses that email). The account is signed out everywhere, and two-factor stays as it was. On a plain server both are `php artisan install:owner` and `php artisan user:password`.
 
 ### On a plain server
 
@@ -150,20 +195,22 @@ Machines are the exception. They connect to the gateway with their own certifica
 
     There's no `--email` to give: Let's Encrypt isn't used.
 
-4. In the tunnel's Routes, add a published application for `panel.example.com` with the service URL `http://web:80`. Cloudflare adds its DNS record. Check the full hostname before you save: a route on the bare domain takes over whatever that domain serves now.
+4. In the tunnel's Routes, add a published application for `panel.example.com` with the service URL the install script shows: `http://web:8080` on images with the internal listener, or `http://web:80` on older images such as upstream v3.9.0 that do not have it. Cloudflare adds its DNS record. Check the full hostname before you save: a route on the bare domain takes over whatever that domain serves now.
 
 Then open `https://panel.example.com` and set it up as usual. The address step checks the tunnel and the gateway's name.
 
 The script adds this to `/opt/serveros/.env`:
 
-| Setting                                                | What it does                                                                            |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| `SERVEROS_TUNNEL=cloudflare`                           | Plain HTTP serves the panel, and the visitor's address comes from Cloudflare's headers. |
-| `CLOUDFLARE_TUNNEL_TOKEN`                              | The tunnel's token, for the `cloudflared` container.                                    |
-| `COMPOSE_PROFILES=tunnel`                              | Starts the `cloudflared` container.                                                     |
-| `SERVEROS_GATEWAY_HOST`                                | Where machines connect, and the name on the gateway's certificate.                      |
-| `HTTP_PORT`, `HTTPS_PORT`                              | `127.0.0.1:18080` and `127.0.0.1:18443`: the panel only listens on the server itself.   |
-| `CADDY_GLOBAL_OPTIONS=local_certs`, `GATEWAY_PANEL_CA` | The gateway reaches the panel inside Docker with Caddy's own certificate.               |
+| Setting                            | What it does                                                                                                     |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `SERVEROS_TUNNEL=cloudflare`       | Plain HTTP serves the panel, and the visitor's address comes from Cloudflare's headers.                          |
+| `CLOUDFLARE_TUNNEL_TOKEN`          | The tunnel's token, for the `cloudflared` container.                                                             |
+| `COMPOSE_PROFILES=tunnel`          | Starts the `cloudflared` container.                                                                              |
+| `SERVEROS_GATEWAY_HOST`            | Where machines connect, and the name on the gateway's certificate.                                               |
+| `HTTP_BIND`, `HTTPS_BIND`          | `127.0.0.1`: the panel only listens on the server itself when the image compose supports separate bind settings. |
+| `HTTP_PORT`, `HTTPS_PORT`          | `18080` and `18443`; older images keep the combined `127.0.0.1:18080` form.                                      |
+| `CADDY_GLOBAL_OPTIONS=local_certs` | Caddy makes the panel certificate itself because Let's Encrypt cannot reach the panel.                           |
+| `GATEWAY_PANEL_CA`                 | Set to `/gateway/panel-ca.crt` so the gateway trusts Caddy's local CA.                                           |
 
 Three things to know:
 
@@ -178,6 +225,37 @@ A machine can serve its apps through a Cloudflare Tunnel too, so it needs no ope
 The machine's proxy then answers each app's domain over plain HTTP, since Cloudflare does HTTPS. In the tunnel's Routes, add a published application for each app's domain, or one wildcard like `*.example.com`, with the service URL `http://localhost:80`. Deploy apps with their domain as usual. Taking the tunnel off stops cloudflared, and the apps get their own certificates again.
 
 This needs the daemon at v0.1.1-pre.37 or later on the machine, with Caddy as its proxy (the default) or nginx.
+
+### On a home network without a domain
+
+A panel on your own network, like a homelab server on `192.168.1.20`, can't get certificates from Let's Encrypt, which checks the name from the internet. It can run on Caddy's own certificates instead:
+
+```sh
+curl -fsSL https://serveros.com/panel.sh | sudo bash -s -- --local-certs
+```
+
+It needs no email. The panel still needs a name, and the script picks one of these:
+
+- **An sslip.io name**, like `192-168-1-20.sslip.io`, made from the server's address on your network. That's what you get with no `--domain`, or with the address itself (`--domain=192.168.1.20`). [sslip.io](https://sslip.io) points the name at the address in it, with nothing to set up. Some routers turn down DNS answers with a home address in them (DNS rebinding protection): if the name doesn't resolve, allow `sslip.io` in the router's settings.
+- **A name on your own DNS**, like `panel.home.arpa`, pointing at the server (in your router or Pi-hole, say). Give it with `--domain=panel.home.arpa`.
+
+Workspaces open at a path on that name, like `https://192-168-1-20.sslip.io/acme`, so one name is all it needs.
+
+Machines need daemon `v0.1.1-pre.43` or newer to connect to a panel like this. The connect command installs the latest, so that only matters for a machine set to stay on an older version.
+
+Connect machines from Machines › Connect machine as usual. The command is longer: it downloads the panel's CA and stops unless it matches the SHA-256 in the command. From then on that CA is the only one trusted for your panel, by the install and by the daemon, which keeps it in `/etc/serveros/panel-ca.crt`.
+
+Keep the `caddy-data` volume. If it's reset, Caddy makes a new CA, and machines connected before stop getting daemon updates until you connect them again.
+
+Browsers warn about the panel's certificate until you trust its CA. Download it from `https://192-168-1-20.sslip.io/panel-ca.crt` (Firefox offers to trust it straight away) and add it to your computer's trusted certificates.
+
+The script adds this to `/opt/serveros/.env`:
+
+| Setting                                  | What it does                                                       |
+| ---------------------------------------- | ------------------------------------------------------------------ |
+| `CADDY_GLOBAL_OPTIONS=local_certs`       | Caddy makes the panel's certificates itself.                       |
+| `GATEWAY_PANEL_CA=/gateway/panel-ca.crt` | The gateway trusts Caddy's local CA when it connects to the panel. |
+| `DAEMON_PANEL_CA=/gateway/panel-ca.crt`  | The install command pins that CA on machines.                      |
 
 ### Getting the code again
 
@@ -209,6 +287,10 @@ Everything is in `/opt/serveros`: `compose.yaml` and `.env`. One image (`ghcr.io
 | `db`        | PostgreSQL 16.                                                                  |
 | `redis`     | Redis, for the cache and the queue.                                             |
 
+The gateway calls `https://${SERVEROS_DOMAIN}`. Inside Compose, that name is a network alias for `web`, so the gateway uses container port 443 regardless of the published `HTTPS_PORT`. You can override the destination with an HTTPS URL in `GATEWAY_PANEL_URL`. With `local_certs`, `web` copies Caddy's public root into the shared volume for `GATEWAY_PANEL_CA`.
+
+`http://web:8080` is the internal origin for Cloudflare Tunnel. Compose keeps port 8080 off the host.
+
 The data is in Docker volumes: `serveros_database` (PostgreSQL), `serveros_storage` (uploads, and the key your machines' certificates are signed with), `serveros_redis` and `serveros_caddy-data` (the HTTPS certificates).
 
 ## Connecting machines
@@ -216,6 +298,10 @@ The data is in Docker volumes: `serveros_database` (PostgreSQL), `serveros_stora
 The panel and the daemon go together. Each server you manage runs `serverosd`, the open source ServerOS daemon ([serveroshq/daemon](https://github.com/serveroshq/daemon), AGPL-3.0), and your install runs the gateway those daemons connect to: the `gateway` container on port 8443, built from the same repository.
 
 To connect a server, open Machines › Connect machine and run the command it gives you on that server. The command downloads the daemon from releases.serveros.com, checks it against the release's checksum and ServerOS's signature before installing it, and connects it to your panel at `panel.example.com:8443`. Each machine needs to reach that port, and your panel's domain on 443. Nothing has to be open on the machine itself: the daemon connects out.
+
+`GATEWAY_PORT` must be only a number, like `8443`. To choose the address the gateway listens on, use `GATEWAY_BIND` separately; do not write combined values like `127.0.0.1:8443` in `GATEWAY_PORT`.
+
+Machine management commands stay enabled by default so existing installs keep working. To make machines read-only, set `DAEMON_COMMANDS_ENABLED=false` in `.env` and run `docker compose up -d` in `/opt/serveros`.
 
 The key the signature is checked with is `DAEMON_RELEASE_PUBKEY`, which the install script sets for you. If you build and publish your own daemon releases, set `DAEMON_RELEASES_URL` and `DAEMON_RELEASE_PUBKEY` to your own. Every hour your panel fetches the newest daemon releases (see [What your install sends](#what-your-install-sends)) so it can offer your machines updates. The [daemon's repository](https://github.com/serveroshq/daemon) has its source, how to build it and how it updates itself.
 
@@ -252,7 +338,7 @@ Public repositories deploy without any setup. For private repositories, and to d
 
 If you'd rather make the app yourself, the same page has a step-by-step guide and a form for its App ID, Client ID, client secret, private key and webhook secret. The panel checks them with GitHub before it saves them, and keeps the secrets encrypted in its database.
 
-The app needs Contents and Pull requests set to Read and write, Metadata read-only, the Push and Pull request events, `https://panel.example.com/github/setup` as its callback URL with **Request user authorization (OAuth) during installation** ticked, and `https://panel.example.com/api/github/webhook` as its webhook URL. GitHub has to reach that webhook URL for deploy on push.
+The app needs Contents and Pull requests set to Read and write, Metadata read-only, Organization permissions → Members set to Read-only, the Push and Pull request events, `https://panel.example.com/github/setup` as its callback URL with **Request user authorization (OAuth) during installation** ticked, and `https://panel.example.com/api/github/webhook` as its webhook URL. GitHub has to reach that webhook URL for deploy on push.
 
 To manage the app in `.env` instead, set `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_PRIVATE_KEY` (the .pem file's contents, base64 encoded) and `GITHUB_APP_WEBHOOK_SECRET`. Those win over the one saved in Settings.
 
@@ -304,6 +390,8 @@ serveros-panel upgrade
 ```
 
 That backs up first, pulls the newest image, and restarts on it. The database migrations run as the panel starts. `serveros-panel upgrade 1.2.0` moves to a version of your choosing (it's kept in `.env` as `SERVEROS_IMAGE`, so a later `serveros-panel upgrade` stays on it until you choose another).
+
+An image you built yourself can't be pulled. Build it under the new tag first, then run `serveros-panel upgrade` with that version: it says the pull failed and uses the image on the server. With no image by that name, or only the one already running, it stops and leaves `.env` as it was.
 
 You can also update from the panel. When a new release is out, Settings › General and the home page say so, with an Update button. The button shows for the install's first account, in the workspaces it owns; to let someone else update, run `serveros-panel artisan admin:grant sam@example.com`. Once you click it, the server starts the update within a minute. It runs `serveros-panel upgrade` for you, so it backs up first, and the panel is unavailable for a minute or two while it restarts. Once it's back, the workspace's machines are sent the newest daemon, unless their machine policy updates them by itself already.
 
@@ -365,6 +453,25 @@ serveros-panel restore 20261109-031700
 
 If you move to a new server, install there first with the same domain, copy the backup's `env` over `/opt/serveros/.env`, run `docker compose up -d` in `/opt/serveros`, then restore.
 
+### Restoring a backup from a destination
+
+A backup sent to a destination is one encrypted file, `<when>.tar.enc`, which only its recovery key opens.
+
+1. On a new server, install first, with the same domain.
+2. Download the `<when>.tar.enc` you want, from your storage's dashboard or with a tool like `aws s3 cp` or `rclone`.
+3. Open it with the recovery key:
+
+    ```sh
+    serveros-panel decrypt /root/20261109-031700.tar.enc
+    ```
+
+    It asks for the key and opens the backup into `/opt/serveros/backups/20261109-031700`. The key goes to the panel on standard input, never on a command line. To run it without a prompt, set `SERVEROS_BACKUP_KEY`, but not on the command line itself, where it stays in the shell's history: `read -rs SERVEROS_BACKUP_KEY; export SERVEROS_BACKUP_KEY`. If the file was changed, is incomplete or holds anything but the three files, nothing is kept.
+
+4. On a new server, copy the backup's `env` over `/opt/serveros/.env` and run `docker compose up -d` in `/opt/serveros`, as when moving (above).
+5. `serveros-panel restore 20261109-031700`.
+
+On the server the backup came from, `serveros-panel restore /root/20261109-031700.tar.enc` does steps 3 and 5 together.
+
 On a plain server, back up the same three things yourself: the database (`pg_dump` or `mysqldump`, or the SQLite file), the panel's `storage` folder, and its `.env`.
 
 ## Day to day
@@ -391,14 +498,14 @@ To open workspaces on another name, set `DASHBOARD_DOMAIN` in `.env`, like `DASH
 
 Installs from before this change opened each workspace on its own subdomain (`acme.panel.example.com`). Those addresses still work if you keep the `*.panel.example.com` DNS record: they redirect to the new address, keeping the path, and AI apps connected to `https://acme.panel.example.com/mcp` keep working there. New connections use `https://panel.example.com/acme/mcp`. Without the wildcard record, old links and old AI app connections stop working, so reconnect those apps from Settings › AI and MCP.
 
-Before updating, run `php artisan workspaces:reserved-slugs` (in the image: `docker compose exec app php artisan workspaces:reserved-slugs`). It lists any workspace whose name is now a reserved word. Rename those in their settings first, or their dashboard can't open.
+Before updating, run `php artisan workspaces:reserved-slugs` (in the image: `docker compose exec web php artisan workspaces:reserved-slugs`). It lists any workspace whose name is now a reserved word. Rename those in their settings first, or their dashboard can't open.
 
 ## Trying it on your own computer
 
 For a look before you put it on a server, install it on your computer with `--local`. It runs on Linux, or on a Mac with Docker Desktop, needs no root, and lives in `~/serveros`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/serveroshq/panel/main/docker/self-hosted/install.sh | bash -s -- --local
+curl -fsSL https://serveros.com/panel.sh | bash -s -- --local
 ```
 
 Then open https://serveros.localhost in Chrome or Firefox (Safari doesn't open `.localhost` subdomains) and enter the setup code it shows. The certificate comes from Caddy on your computer, so the browser warns about it the first time; the script says how to trust it. Workspaces open at a path on it, like https://serveros.localhost/acme. Ports 80 and 443 need to be free: stop any other web server on your computer while you try it.

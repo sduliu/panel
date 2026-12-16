@@ -15,9 +15,11 @@ import fixes from '@/routes/workspace/fixes';
 import github from '@/routes/workspace/github';
 import logs from '@/routes/workspace/logs';
 import machines from '@/routes/workspace/machines';
+import marketplace from '@/routes/workspace/marketplace';
 import members from '@/routes/workspace/members';
 import monitors from '@/routes/workspace/monitors';
 import projects from '@/routes/workspace/projects';
+import serverless from '@/routes/workspace/serverless';
 import services from '@/routes/workspace/services';
 import settings from '@/routes/workspace/settings';
 import updates from '@/routes/workspace/updates';
@@ -82,6 +84,7 @@ export function useWorkspaceNav(): ComputedRef<WorkspaceNavItem[]> {
         setupStepsLeft?: number | null;
         docsUrl: string;
         agentsPreview?: boolean;
+        serverlessEnabled?: boolean;
         githubAppSetup?: boolean;
         extensions?: { nav: ExtensionNavItem[] } | null;
     }>();
@@ -202,6 +205,15 @@ export function useWorkspaceNav(): ComputedRef<WorkspaceNavItem[]> {
                     'workspace/ProjectShow',
                 ),
             },
+            // Apps and automations to deploy or add here, and a place to share your own.
+            {
+                key: 'marketplace',
+                label: trans('Marketplace'),
+                icon: 'layout-grid',
+                href: url(onWorkspace(marketplace.index(slug))),
+                section: 'menu',
+                current: is(component, 'workspace/Marketplace'),
+            },
             {
                 key: 'machines',
                 label: trans('Machines'),
@@ -216,6 +228,19 @@ export function useWorkspaceNav(): ComputedRef<WorkspaceNavItem[]> {
                     'workspace/MachineSettings',
                 ),
                 children: machineChildren,
+            },
+            {
+                key: 'serverless',
+                label: trans('Serverless'),
+                icon: 'globe-fill',
+                href: url(onWorkspace(serverless.index(slug))),
+                section:
+                    page.props.serverlessEnabled === false ? 'hidden' : 'menu',
+                current: is(
+                    component,
+                    'workspace/Serverless',
+                    'workspace/ServerlessShow',
+                ),
             },
             {
                 key: 'monitors',

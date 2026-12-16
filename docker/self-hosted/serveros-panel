@@ -8,12 +8,14 @@
 #   serveros-panel logs [service]       follow the logs (web, queue, scheduler, gateway, db, redis)
 #   serveros-panel upgrade [version]    back up, pull the new image and restart on it
 #   serveros-panel backup               the database, storage and .env, into backups/
-#   serveros-panel restore <backup>     put a backup back (replaces what's there now)
+#   serveros-panel restore <backup>     put a backup back (replaces what's there now); a <when>.tar.enc from a destination is opened first
+#   serveros-panel decrypt <file>       open a <when>.tar.enc from a destination into backups/, with the recovery key
 #   serveros-panel gateway-certificate  renew the gateway's certificate if it runs out within 30 days
 #   serveros-panel nightly              both of those, as the install's cron runs it (03:17 every night unless changed in Settings › General)
 #   serveros-panel updater              run an update asked for in Settings › General (cron, every minute)
 #   serveros-panel schedule             write the cron for nightly and updater, at the time chosen in Settings › General
 #   serveros-panel setup-code           the code the web installer asks for, until it's set up
+#   serveros-panel domain <name> [email]  move the panel to another domain (point its A record here first)
 #   serveros-panel artisan <command>    run an artisan command in the panel
 #   serveros-panel restart | stop | start
 set -euo pipefail
@@ -26,10 +28,12 @@ fail() { printf 'serveros-panel: %s\n' "$*" >&2; exit 1; }
 
 # Help works before anything is installed.
 case "${1:-}" in
-    help|-h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    help|-h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 
 [ -f "$DIR/compose.yaml" ] || fail "no install in $DIR (set SERVEROS_DIR if it's elsewhere)."
+# Where it was run from, for a file named relative to it.
+HERE="$PWD"
 cd "$DIR"
 
 compose() { docker compose --project-directory "$DIR" "$@"; }
@@ -38,6 +42,8 @@ image() {
     # The image the install runs, from .env (or compose.yaml's default).
     local value
     value="$(grep -E '^SERVEROS_IMAGE=' .env 2>/dev/null | tail -n1 | cut -d= -f2- || true)"
+    # Compose takes a quoted value too; an image's name has no quotes of its own.
+    value="${value//[\"\']/}"
     printf '%s' "${value:-ghcr.io/serveroshq/panel:latest}"
 }
 
@@ -50,6 +56,157 @@ set_env() {
         printf '%s=%s\n' "$key" "$value" >> .env
     fi
 }
+
+image_tag() {
+    local current
+    current="$(image)"
+    case "${current##*/}" in
+        *:*) printf '%s' "${current##*:}" ;;
+    esac
+}
+
+semver_tag() {
+    printf '%s' "$1" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+}
+
+env_value() {
+    # Read one dotenv value, honoring outer quotes and trailing comments.
+    local value
+    value="$(grep -E "^$1=" .env 2>/dev/null | tail -n1 | cut -d= -f2- || true)"
+    value="$(printf '%s' "$value" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+    case "$value" in
+        \"*) value="${value#\"}"; value="${value%%\"*}" ;;
+        \'*) value="${value#\'}"; value="${value%%\'*}" ;;
+        *) value="$(printf '%s' "$value" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//')" ;;
+    esac
+    printf '%s' "$value"
+}
+
+split_host_port() {
+    # Print "HOST PORT" for HOST:PORT or [IPv6]:PORT; unbracketed IPv6 is ambiguous.
+    local value="$1" host port
+    case "$value" in
+        \[*\]:*)
+            host="${value%:*}"
+            port="${value##*:}"
+            ;;
+        *:*)
+            host="${value%:*}"
+            port="${value##*:}"
+            case "$host" in *:*) return 1 ;; esac
+            ;;
+        *) return 1 ;;
+    esac
+    [ -n "$host" ] && printf '%s' "$port" | grep -qE '^[0-9]+$' || return 1
+    printf '%s %s' "$host" "$port"
+}
+
+host_key() {
+    local host="$1"
+    case "$host" in \[*\]) host="${host:1:$((${#host} - 2))}" ;; esac
+    printf '%s' "$host"
+}
+
+combine_host_port() {
+    local host="$1" port="$2"
+    case "$host" in
+        *:*)
+            case "$host" in \[*\]) ;; *) host="[$host]" ;; esac
+            ;;
+    esac
+    printf '%s:%s' "$host" "$port"
+}
+
+ensure_split_port_compatible() {
+    # Keep a bind restriction when switching between split and combined forms.
+    local port_key="$1" bind_key="$2" default_port="$3" supports="$4" port bind parsed host port_number
+    port="$(env_value "$port_key")"
+    bind="$(env_value "$bind_key")"
+    if parsed="$(split_host_port "$port" 2>/dev/null)"; then
+        host="${parsed% *}"
+        port_number="${parsed##* }"
+        if [ -n "$bind" ] && [ "$(host_key "$bind")" != "$(host_key "$host")" ]; then
+            fail "$port_key is already combined as $port, but $bind_key is $bind. Use one form, or make the addresses match."
+        fi
+        if [ "$supports" = 1 ]; then
+            set_env "$bind_key" "$host" || return
+            set_env "$port_key" "$port_number" || return
+        else
+            set_env "$port_key" "$(combine_host_port "$host" "$port_number")" || return
+            if [ -n "$bind" ]; then
+                set_env "$bind_key" '' || return
+            fi
+        fi
+    elif [ -n "$bind" ] && [ "$supports" != 1 ]; then
+        [ -n "$port" ] || port="$default_port"
+        printf '%s' "$port" | grep -qE '^[0-9]+$' || fail "$port_key must be a number when $bind_key is set with this image."
+        set_env "$port_key" "$(combine_host_port "$bind" "$port")" || return
+        set_env "$bind_key" '' || return
+    fi
+    return 0
+}
+
+ensure_gateway_port_compatible() {
+    # GATEWAY_PORT is also used in the advertised host:port, so it must stay numeric.
+    local supports="$1" port bind parsed host port_number
+    port="$(env_value GATEWAY_PORT)"
+    bind="$(env_value GATEWAY_BIND)"
+    if parsed="$(split_host_port "$port" 2>/dev/null)"; then
+        host="${parsed% *}"
+        port_number="${parsed##* }"
+        if [ "$supports" != 1 ]; then
+            fail "GATEWAY_PORT=$port carries a bind address, but this image has no GATEWAY_BIND support. Use a newer image, or remove the bind restriction."
+        fi
+        if [ -n "$bind" ] && [ "$(host_key "$bind")" != "$(host_key "$host")" ]; then
+            fail "GATEWAY_PORT is combined as $port, but GATEWAY_BIND is $bind. Use one form, or make the addresses match."
+        fi
+        set_env GATEWAY_BIND "$host" || return
+        set_env GATEWAY_PORT "$port_number" || return
+    elif [ -n "$bind" ] && [ "$supports" != 1 ]; then
+        fail "this image does not support GATEWAY_BIND. Use a newer image, or remove GATEWAY_BIND instead of exposing the gateway on all interfaces."
+    elif [ -n "$port" ] && ! printf '%s' "$port" | grep -qE '^[0-9]+$'; then
+        fail "GATEWAY_PORT must be a number. Use [IPv6]:PORT bracket syntax, or better GATEWAY_BIND with a numeric GATEWAY_PORT."
+    fi
+    return 0
+}
+
+adapt_port_config() {
+    local image_compose="$1" http_bind=0 https_bind=0 gateway_bind=0
+    printf '%s' "$image_compose" | grep -q 'HTTP_BIND:+' && http_bind=1
+    printf '%s' "$image_compose" | grep -q 'HTTPS_BIND:+' && https_bind=1
+    printf '%s' "$image_compose" | grep -q 'GATEWAY_BIND:+' && gateway_bind=1
+    ensure_split_port_compatible HTTP_PORT HTTP_BIND 80 "$http_bind" || return
+    ensure_split_port_compatible HTTPS_PORT HTTPS_BIND 443 "$https_bind" || return
+    ensure_gateway_port_compatible "$gateway_bind" || return
+    return 0
+}
+
+
+stage_port_adaptation() {
+    # Test every port change on a copy, then commit it atomically only after all pass.
+    local image_compose="$1" stage_dir status=0
+    stage_dir="$(mktemp -d .env-adapt.XXXXXX)" || {
+        [ -z "$stage_dir" ] || rm -rf "$stage_dir"
+        return 1
+    }
+    [ -n "$stage_dir" ] || return 1
+    if ! cp -p .env "$stage_dir/.env"; then
+        rm -rf "$stage_dir"
+        return 1
+    fi
+    (cd "$stage_dir" && adapt_port_config "$image_compose") || status=$?
+    if [ "$status" -ne 0 ]; then
+        rm -rf "$stage_dir"
+        return "$status"
+    fi
+    if ! mv -f "$stage_dir/.env" .env; then
+        rm -rf "$stage_dir"
+        return 1
+    fi
+    rm -rf "$stage_dir"
+    return 0
+}
+
 
 wait_healthy() {
     local tries=0
@@ -98,9 +255,59 @@ backup() {
     [ -n "$quiet" ] || say "Done: $(du -sh "$target" | cut -f1)"
 }
 
+decrypt() {
+    # A <when>.tar.enc fetched from the destination, opened into
+    # backups/<when>. The recovery key is asked for, or comes from
+    # SERVEROS_BACKUP_KEY; it goes to the panel on stdin, never on a
+    # command line. It's opened beside, and only moved into place whole.
+    local source="${1:-}" name out key="${SERVEROS_BACKUP_KEY:-}"
+    case "$source" in
+        /*|'') ;;
+        *) [ -f "$HERE/$source" ] && source="$HERE/$source" ;;
+    esac
+    [ -f "$source" ] || fail "say which file: serveros-panel decrypt /path/to/<when>.tar.enc"
+    name="$(basename "$source" .tar.enc)"
+    printf '%s' "$name" | grep -qE '^[0-9]{8}-[0-9]{6}$' || fail "$source isn't a backup from a destination (<when>.tar.enc)."
+    out="$DIR/backups/$name"
+    [ ! -e "$out" ] || fail "$out is already there: serveros-panel restore $name"
+    if [ -z "$key" ]; then
+        [ -t 0 ] || fail "set SERVEROS_BACKUP_KEY to the recovery key, or run this in a terminal."
+        read -r -s -p "Recovery key: " key
+        echo
+    fi
+    mkdir -p "$DIR/backups"
+    chmod 700 "$DIR/backups"
+    PARTIAL="$out.partial"
+    rm -rf "$PARTIAL"
+    mkdir -m 700 "$PARTIAL"
+    trap 'rm -rf "$PARTIAL"' EXIT
+    trap 'exit 130' INT TERM
+    # Every piece is checked before it's written; if any isn't, or the file
+    # is cut short, this fails. PHP's warnings go to stderr, not into the tar.
+    { printf '%s\n' "$key"; cat "$source"; } \
+        | compose exec -T web php -d display_errors=stderr artisan panel:backup-decrypt > "$PARTIAL/backup.tar" \
+        || fail "couldn't open $source (the line above says why). Nothing changed."
+    # Only the three files, each a plain file.
+    [ "$(tar tf "$PARTIAL/backup.tar" | sort | tr '\n' ' ')" = "database.dump env storage.tar.gz " ] \
+        && ! tar tvf "$PARTIAL/backup.tar" | grep -qv '^-' \
+        || fail "$source opened, but doesn't hold just database.dump, storage.tar.gz and env. Nothing changed."
+    tar xf "$PARTIAL/backup.tar" --no-same-owner -C "$PARTIAL" database.dump storage.tar.gz env
+    rm -f "$PARTIAL/backup.tar"
+    find "$PARTIAL" -type f -exec chmod 600 {} +
+    mv "$PARTIAL" "$out"
+    trap - EXIT INT TERM
+    say "Opened into $out"
+}
+
 restore() {
     local source="${1:-}"
     [ -n "$source" ] || fail "say which backup: serveros-panel restore $DIR/backups/<when>"
+    case "$source" in
+        *.tar.enc)
+            decrypt "$source"
+            source="$DIR/backups/$(basename "$source" .tar.enc)"
+            ;;
+    esac
     [ -d "$source" ] || source="$DIR/backups/$source"
     [ -f "$source/database.dump" ] && [ -f "$source/storage.tar.gz" ] || fail "$source isn't a backup (no database.dump and storage.tar.gz)."
     say "Restoring $source: this replaces the database and storage now in use."
@@ -202,24 +409,66 @@ updater() {
         finish_update "$id"
         return 0
     fi
-    if [ "$#" -eq 2 ] && ! docker image inspect "${current%:*}:${version#v}" >/dev/null 2>&1; then
-        set_env SERVEROS_IMAGE "$current"
-    fi
     finish_update "$id" --failed="The update stopped partway. See /var/log/serveros-panel-update.log on the server."
 }
 
+pull_images() {
+    # pull_images IMAGE: what the install runs, with IMAGE as the panel's.
+    # The shell's SERVEROS_IMAGE comes before .env's, so .env needn't change yet.
+    local target="$1" status=0 here
+    say "Pulling $target"
+    SERVEROS_IMAGE="$target" compose pull || status=$?
+    [ "$status" -ne 0 ] || return 0
+    # Stopped by Ctrl-C or a signal, not a pull that failed.
+    [ "$status" -lt 128 ] || exit "$status"
+    # As in the install script: an image built on this server (docker build)
+    # has nowhere to come from, so the one already here will do.
+    status=0
+    docker pull -q "$target" >/dev/null 2>&1 || status=$?
+    [ "$status" -lt 128 ] || exit "$status"
+    [ "$status" -ne 0 ] || fail "couldn't pull every image. Nothing changed: try again."
+    here="$(docker image inspect -f '{{.Id}}' "$target" 2>/dev/null)" \
+        || fail "couldn't pull $target, and there's no image by that name here. Nothing changed: .env still names $(image)."
+    # Unless it's what runs now: a registry that's down mustn't look like an upgrade.
+    [ "$here" != "$(docker inspect -f '{{.Image}}' "$(compose ps -q web)" 2>/dev/null)" ] \
+        || fail "couldn't pull $target, and the one here is already running, so there's nothing to upgrade to. Nothing changed."
+    say "couldn't pull $target: using the one already here."
+    # The others (the database, Redis) too, as far as they can be: starting
+    # the panel pulls any that's missing.
+    SERVEROS_IMAGE="$target" compose pull --ignore-pull-failures
+}
+
 upgrade() {
-    local version="${1:-}" current
+    local version="${1:-}" current target tag candidate
+    current="$(image)"
+    target="$current"
     if [ -n "$version" ]; then
-        current="$(image)"
-        set_env SERVEROS_IMAGE "${current%:*}:${version#v}"
+        candidate="${current%:*}:${version#v}"
+        tag="$(image_tag)"
+        if [ -n "$tag" ] && [ "$tag" != latest ] && ! semver_tag "$tag" \
+            && ! docker image inspect "$candidate" >/dev/null 2>&1 \
+            && ! docker manifest inspect "$candidate" >/dev/null 2>&1; then
+            say "No $candidate yet; pulling the latest $current instead. The update finishes only when that image carries $version."
+        else
+            target="$candidate"
+        fi
     fi
     say "Backing up first"
     backup quiet
-    say "Pulling $(image)"
-    compose pull
+    pull_images "$target"
+    if [ -n "$version" ]; then
+        local pulled
+        pulled="$(docker run --rm --entrypoint cat "$target" /app/VERSION 2>/dev/null || true)"
+        [ "$pulled" = "${version#v}" ] || fail "$target carries $pulled, not ${version#v}. Build or publish that image first; nothing was restarted."
+    fi
     # The compose file and this script come with the image, so they match it.
-    docker run --rm --entrypoint cat "$(image)" /app/docker/self-hosted/compose.yaml > compose.yaml.new && mv compose.yaml.new compose.yaml
+    local image_compose
+    image_compose="$(docker run --rm --entrypoint cat "$target" /app/docker/self-hosted/compose.yaml)"
+    stage_port_adaptation "$image_compose"
+    if [ "$target" != "$current" ]; then
+        set_env SERVEROS_IMAGE "$target"
+    fi
+    printf '%s\n' "$image_compose" > compose.yaml.new && mv compose.yaml.new compose.yaml
     docker run --rm --entrypoint cat "$(image)" /app/docker/self-hosted/serveros-panel > /usr/local/bin/serveros-panel.new \
         && chmod +x /usr/local/bin/serveros-panel.new && mv /usr/local/bin/serveros-panel.new /usr/local/bin/serveros-panel
     if grep -q requirepass compose.yaml && ! grep -q '^REDIS_PASSWORD=.' .env; then
@@ -232,6 +481,30 @@ upgrade() {
     say "Upgraded to $(compose exec -T web cat /app/VERSION 2>/dev/null || image)."
 }
 
+domain() {
+    # Moves the panel to another name: the new one in .env, then a restart,
+    # which makes the gateway a certificate for it. The panel's own comes
+    # from Let's Encrypt the first time someone visits.
+    local name email="${2:-}" old found
+    name="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | sed -E -e 's#^https?://##' -e 's#/.*$##' -e 's#:[0-9]*$##')"
+    printf '%s' "$name" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' \
+        || fail "give the new domain, like: serveros-panel domain panel.example.com"
+    [ -z "$email" ] || printf '%s' "$email" | grep -q '@' || fail "\"$email\" isn't an email address."
+    old="$(grep -E '^SERVEROS_DOMAIN=' .env | tail -n1 | cut -d= -f2- || true)"
+    [ "$name" != "$old" ] || [ -n "$email" ] || fail "the panel is already on $name."
+    if command -v getent >/dev/null 2>&1; then
+        found="$(getent ahosts "$name" 2>/dev/null | awk 'NR==1 {print $1}' || true)"
+        [ -n "$found" ] || fail "$name doesn't point anywhere yet. Add an A record for it with this server's address, then run this again."
+    fi
+    set_env SERVEROS_DOMAIN "$name"
+    [ -z "$email" ] || set_env ACME_EMAIL "$email"
+    say "Restarting on $name"
+    compose up -d --remove-orphans
+    wait_healthy
+    say "The panel is at https://$name now${old:+, not $old}."
+    printf '%s\n' "Everyone signs in again there. Machines connected before this used the old name: if one shows offline, connect it again from Machines > Connect machine."
+}
+
 command="${1:-status}"
 shift || true
 case "$command" in
@@ -240,12 +513,16 @@ case "$command" in
     upgrade) upgrade "$@" ;;
     backup) backup "${1:+quiet}" ;;
     restore) restore "$@" ;;
+    decrypt) decrypt "$@" ;;
     gateway-certificate) gateway_certificate ;;
     nightly) nightly ;;
     updater) updater ;;
     schedule) schedule ;;
     setup-code) compose exec -T web php artisan install:code "$@" ;;
-    artisan) compose exec web php artisan "$@" ;;
+    domain) domain "$@" ;;
+    artisan)
+        # With something piped in (a password, say) there's no terminal to give it.
+        if [ -t 0 ] && [ -t 1 ]; then compose exec web php artisan "$@"; else compose exec -T web php artisan "$@"; fi ;;
     restart) compose restart ;;
     stop) compose stop ;;
     start) compose up -d ;;

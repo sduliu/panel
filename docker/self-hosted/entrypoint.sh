@@ -61,8 +61,14 @@ daemon_certificates() {
     cert=/gateway/gateway.crt
     if [ -f "$cert" ] && php -r '
         $c = openssl_x509_parse((string) file_get_contents($argv[1]));
-        $names = (string) ($c["extensions"]["subjectAltName"] ?? "");
-        exit($c !== false && $c["validTo_time_t"] > time() + 30 * 86400 && str_contains($names, "DNS:".$argv[2]) ? 0 : 1);
+        $names = array_map("trim", explode(",", (string) ($c["extensions"]["subjectAltName"] ?? "")));
+        // An address needs an IP entry (machines never check one against a DNS entry), a name a DNS one.
+        $ip = @inet_pton($argv[2]);
+        $named = false;
+        foreach ($names as $name) {
+            $named = $named || ($ip === false ? $name === "DNS:".$argv[2] : str_starts_with($name, "IP Address:") && @inet_pton(substr($name, 11)) === $ip);
+        }
+        exit($c !== false && $c["validTo_time_t"] > time() + 30 * 86400 && $named ? 0 : 1);
     ' "$cert" "$host"; then
         return 0
     fi
@@ -140,7 +146,8 @@ case "$role" in
         export GATEWAY_CERT="${GATEWAY_CERT:-/gateway/gateway.crt}"
         export GATEWAY_KEY="${GATEWAY_KEY:-/gateway/gateway.key}"
         export GATEWAY_SECRET="${GATEWAY_SECRET:-${DAEMON_GATEWAY_SECRET:-}}"
-        # Only for a panel certificate from Caddy's own CA (local_certs).
+        # The gateway uses HTTPS via web's SERVEROS_DOMAIN alias. With local_certs,
+        # it verifies the panel using the public root published by web.
         [ -n "${GATEWAY_PANEL_CA:-}" ] || unset GATEWAY_PANEL_CA
         exec serveros-gateway
         ;;

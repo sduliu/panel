@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
-import { Ellipsis, Plus } from '@lucide/vue';
+import { Ellipsis, Plus, X } from '@lucide/vue';
 import { trans } from 'laravel-vue-i18n';
 import {
     computed,
@@ -18,6 +18,7 @@ import AppDeployStatus from '@/components/apps/AppDeployStatus.vue';
 import AppEnvironment from '@/components/apps/AppEnvironment.vue';
 import AppJobLog from '@/components/apps/AppJobLog.vue';
 import AppSchedules from '@/components/apps/AppSchedules.vue';
+import AppScaling from '@/components/apps/AppScaling.vue';
 import type {
     AppDeploy,
     DeployJob,
@@ -60,6 +61,10 @@ import ServiceDeploys from '@/components/service/ServiceDeploys.vue';
 import ServiceImage from '@/components/service/ServiceImage.vue';
 import ServiceDetails from '@/components/service/ServiceDetails.vue';
 import ServiceDomain from '@/components/service/ServiceDomain.vue';
+import type {
+    Website,
+    WebsiteMonitorSettings,
+} from '@/components/websites/websites';
 import ServiceLogs from '@/components/service/ServiceLogs.vue';
 import ServiceRail from '@/components/service/ServiceRail.vue';
 import ServiceUsage from '@/components/service/ServiceUsage.vue';
@@ -140,6 +145,8 @@ const props = defineProps<{
     clone: { unavailable: string | null; name: string; port: number } | null;
     links: string[];
     websiteLinks: string[];
+    websites: Website[];
+    websiteMonitorSettings: WebsiteMonitorSettings;
     range: string;
     history: UsagePoint[];
     jobs: ServiceJob[];
@@ -147,6 +154,8 @@ const props = defineProps<{
     files: { places: FilePlace[]; maxWrite: number; maxRead: number };
     consoleLock: {
         twoFactorEnabled: boolean;
+        authenticator: boolean;
+        passkey: boolean;
         unlockedUntil: string | null;
         minutes: number;
     };
@@ -182,7 +191,7 @@ const online = computed(
 );
 const hasPlan = computed(
     () =>
-        props.workspace.billing.plan !== null ||
+        props.workspace.billing.active ||
         props.workspace.billing.selfHosted === true,
 );
 const canControl = computed(
@@ -223,6 +232,19 @@ const serviceIconUrl = computed(
 const actionUrl = computed(
     () => onWorkspace(machinesRoutes.services.action(serviceArgs.value)).url,
 );
+
+/** The Scaling tab of the app a copy belongs to, on its own machine. */
+function copyOfUrl(copyOf: { app: string; machineId: number }): string {
+    return `${
+        onWorkspace(
+            machinesRoutes.services.show({
+                workspace: props.workspace.slug,
+                machine: copyOf.machineId,
+                service: `app:${copyOf.app}`,
+            }),
+        ).url
+    }/scaling`;
+}
 
 function jobUrl(job: string): string {
     return onWorkspace(
@@ -326,6 +348,7 @@ const TAB_KEYS = [
     'overview',
     'deploys',
     'settings',
+    'scaling',
     'traffic',
     'logs',
     'console',
@@ -352,6 +375,15 @@ const appTabs = computed<TabItem[]>(() =>
                   label: trans('Settings'),
                   icon: 'settings-fill',
               },
+              ...(deployState.value.canScale && !deployState.value.copyOf
+                  ? [
+                        {
+                            key: 'scaling' as const,
+                            label: trans('Scaling'),
+                            icon: 'layers-fill' as const,
+                        },
+                    ]
+                  : []),
           ]
         : [],
 );
@@ -939,6 +971,9 @@ const moveWildcard = ref(false);
 const moveBusy = ref(false);
 const moveError = ref<string | null>(null);
 const moveDns = ref<DomainCheck | null>(null);
+const moveOthers = ref<string[]>([]);
+const newOther = ref('');
+const otherError = ref<string | null>(null);
 let moveDnsTimer: ReturnType<typeof setTimeout> | undefined;
 
 function bareDomain(value: string): string {
@@ -962,8 +997,47 @@ const movingAway = computed(
         bareDomain(newDomain.value) !== props.app.domains[0],
 );
 
+// Every domain the app answers on, beside the main one and its wildcard.
+const otherDomains = computed(() =>
+    (props.app?.domains ?? []).slice(1).filter((d) => !d.startsWith('*.')),
+);
+
+const domainsChanged = computed(() => {
+    const others = moveOthers.value.join(' ');
+
+    return (
+        bareDomain(newDomain.value) !== (props.app?.domains[0] ?? '') ||
+        moveWildcard.value !== servesWildcard.value ||
+        others !== otherDomains.value.join(' ')
+    );
+});
+
+function addOther(): void {
+    const domain = bareDomain(newOther.value);
+    otherError.value = null;
+    if (!domain) return;
+    if (!/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(domain)) {
+        otherError.value = trans('Enter a domain like www.example.com.');
+        return;
+    }
+    if (
+        domain !== bareDomain(newDomain.value) &&
+        !moveOthers.value.includes(domain)
+    ) {
+        moveOthers.value = [...moveOthers.value, domain];
+    }
+    newOther.value = '';
+}
+
+function removeOther(domain: string): void {
+    moveOthers.value = moveOthers.value.filter((d) => d !== domain);
+}
+
 function openMove(): void {
     newDomain.value = props.app?.domains[0] ?? '';
+    moveOthers.value = [...otherDomains.value];
+    newOther.value = '';
+    otherError.value = null;
     moveError.value = null;
     moveDns.value = null;
     moveSettings.value = true;
@@ -993,6 +1067,11 @@ watch([newDomain, moveWildcard], ([value]) => {
 
 async function moveDomain(): Promise<void> {
     if (!props.app || moveBusy.value) return;
+    // A domain typed but not added yet is meant to be in the list.
+    if (newOther.value.trim()) {
+        addOther();
+        if (otherError.value) return;
+    }
     moveBusy.value = true;
     moveError.value = null;
 
@@ -1002,15 +1081,18 @@ async function moveDomain(): Promise<void> {
             JSON.stringify({
                 domain: newDomain.value,
                 wildcard: moveWildcard.value,
+                others: moveOthers.value,
                 move_settings: moveSettings.value && movingAway.value,
             }),
             'application/json',
         );
         moving.value = false;
         toast.success(
-            trans('Moving to :bareDomain…', {
-                bareDomain: String(bareDomain(newDomain.value)),
-            }),
+            movingAway.value
+                ? trans('Moving to :bareDomain…', {
+                      bareDomain: String(bareDomain(newDomain.value)),
+                  })
+                : trans('Updating domains…'),
         );
         router.visit(jobUrl(json.jobId));
     } catch (cause) {
@@ -1123,8 +1205,11 @@ const removeConfirm = ref('');
 const removeData = ref(false);
 const removeDataSure = ref(false);
 const removeAdopted = computed(() => props.service.origin !== 'created');
+// An app that never ran is only removed from the panel, so its machine needn't be online.
 const canRemove = computed(
-    () => canManage.value && props.commandsEnabled && online.value,
+    () =>
+        canManage.value &&
+        (missing.value || (props.commandsEnabled && online.value)),
 );
 const removeError = ref<string | null>(null);
 const removeBusy = ref(false);
@@ -1561,6 +1646,36 @@ onBeforeUnmount(() => {
             />
         </div>
 
+        <div v-if="deployState?.copyOf" class="flex flex-col gap-3 px-6 pt-4">
+            <div
+                class="dash-card flex flex-wrap items-center gap-4 px-[18px] py-3.5"
+            >
+                <p class="min-w-0 grow text-[13px]/5 text-fg-primary">
+                    {{
+                        $t(
+                            'This is a copy of :app on :machine. That app scales it and keeps it in step.',
+                            {
+                                app: deployState.copyOf.app,
+                                machine: deployState.copyOf.machine,
+                            },
+                        )
+                    }}
+                </p>
+                <DashButton
+                    size="sm"
+                    variant="secondary"
+                    :href="copyOfUrl(deployState.copyOf)"
+                >
+                    {{
+                        $t('Open :app on :machine', {
+                            app: deployState.copyOf.app,
+                            machine: deployState.copyOf.machine,
+                        })
+                    }}
+                </DashButton>
+            </div>
+        </div>
+
         <div
             v-if="!managed || needsRepair"
             class="flex flex-col gap-3 px-6 pt-4"
@@ -1641,6 +1756,9 @@ onBeforeUnmount(() => {
                 <ServiceDomain
                     :service-key="service.key"
                     :website-links="websiteLinks"
+                    :websites="websites"
+                    :website-monitor-settings="websiteMonitorSettings"
+                    :service-name="displayName"
                     :app="app"
                     :sites="siteTraffic?.sites"
                     :serves="siteTraffic?.role === 'server'"
@@ -1761,6 +1879,26 @@ onBeforeUnmount(() => {
             />
         </div>
 
+        <div
+            v-else-if="
+                tab === 'scaling' &&
+                deployState?.canScale &&
+                !deployState.copyOf
+            "
+            class="flex flex-col gap-3 px-6 py-4"
+        >
+            <AppScaling
+                :key="deployState.service"
+                :service="deployState.service"
+                :workspace-slug="workspace.slug"
+                :machine-id="machine.id!"
+                :machine-name="machine.name"
+                :can-manage="canManage"
+                :online="online"
+                @log="openLog"
+            />
+        </div>
+
         <div v-else-if="tab === 'traffic'" class="px-6 py-4">
             <SiteTraffic
                 v-if="app"
@@ -1791,7 +1929,6 @@ onBeforeUnmount(() => {
             :can-fetch="canControl"
             :machine-job="logsJob"
             :history-url="historyUrl"
-            :plan-label="workspace.billing.planLabel"
             @fetch="fetchLogs"
         />
 
@@ -1922,14 +2059,17 @@ onBeforeUnmount(() => {
         >
             <DialogHeader>
                 <DialogTitle>{{
-                    app.domains.length
-                        ? $t('Change domain')
-                        : $t('Add a domain')
+                    app.domains.length ? $t('Domains') : $t('Add a domain')
                 }}</DialogTitle>
                 <DialogDescription>
                     {{
                         $t(
                             'The new version starts beside the current one, and traffic moves once it’s healthy.',
+                        )
+                    }}
+                    {{
+                        $t(
+                            'Its image or code, settings, files and data stay as they are.',
                         )
                     }}
                     <template v-if="movingAway">{{
@@ -2022,6 +2162,64 @@ onBeforeUnmount(() => {
                         >
                     </span>
                 </label>
+                <div class="grid gap-2">
+                    <label for="new-other-domain" class="text-[13px]/5">{{
+                        $t('Other domains')
+                    }}</label>
+                    <ul
+                        v-if="moveOthers.length"
+                        class="flex flex-col gap-1"
+                        :aria-label="$t('Other domains')"
+                    >
+                        <li
+                            v-for="other in moveOthers"
+                            :key="other"
+                            class="flex items-center gap-2 rounded-md bg-surface-field py-1 pr-1 pl-2.5"
+                        >
+                            <span
+                                class="min-w-0 flex-1 truncate font-ui-mono text-[13px]/5 text-fg-primary"
+                                >{{ other }}</span
+                            >
+                            <button
+                                type="button"
+                                class="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-fg-muted hover:bg-surface-hover hover:text-fg-primary"
+                                :aria-label="
+                                    $t('Remove :domain', { domain: other })
+                                "
+                                @click="removeOther(other)"
+                            >
+                                <X class="size-3.5" :stroke-width="2" />
+                            </button>
+                        </li>
+                    </ul>
+                    <div class="flex gap-2">
+                        <Input
+                            id="new-other-domain"
+                            v-model="newOther"
+                            :placeholder="$t('www.example.com')"
+                            autocomplete="off"
+                            spellcheck="false"
+                            class="font-ui-mono"
+                            @keydown.enter.prevent="addOther"
+                        />
+                        <AppButton
+                            size="sm"
+                            class="shrink-0"
+                            :disabled="!newOther.trim()"
+                            @click="addOther"
+                        >
+                            {{ $t('Add') }}
+                        </AppButton>
+                    </div>
+                    <InputError :message="otherError ?? undefined" />
+                    <p class="text-xs text-fg-faint">
+                        {{
+                            $t(
+                                'The app answers on these too, each with its own certificate. Point each one’s DNS at this machine.',
+                            )
+                        }}
+                    </p>
+                </div>
                 <label
                     v-if="app.mentions.length && movingAway"
                     class="flex cursor-pointer items-start gap-2.5 text-[13px]/5 text-fg-secondary select-none"
@@ -2050,7 +2248,10 @@ onBeforeUnmount(() => {
                         "
                         busy-label="Starting…"
                         :processing="moveBusy"
-                        :disabled="!newDomain.trim()"
+                        :disabled="
+                            !newDomain.trim() ||
+                            (!domainsChanged && !newOther.trim())
+                        "
                     />
                 </div>
             </form>
@@ -2278,7 +2479,14 @@ onBeforeUnmount(() => {
                 <DialogTitle>{{
                     $t('Remove :name?', { name: service.name })
                 }}</DialogTitle>
-                <DialogDescription v-if="!service.container">
+                <DialogDescription v-if="missing">
+                    {{
+                        $t(
+                            'It never ran on the machine, so this removes it from ServerOS: its settings and this page go.',
+                        )
+                    }}
+                </DialogDescription>
+                <DialogDescription v-else-if="!service.container">
                     {{
                         $t(
                             'It stops, won’t start again at boot, and its unit file is deleted if it was made on this machine. A service installed by a package keeps its files: uninstall the package to remove it completely. Files and data it uses are never touched.',

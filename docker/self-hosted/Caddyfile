@@ -51,6 +51,11 @@ http:// {
 	import http-{$SERVEROS_HTTP:redirect}
 }
 
+# Cloudflare Tunnel origin for cloudflared. This port stays inside Compose.
+http://:8080 {
+	import panel
+}
+
 # Only from inside this container: the certificate check above and the
 # health check.
 http://127.0.0.1:8081 {

@@ -20,7 +20,7 @@ final class CustomDomains
 
     private static ?string $pendingRoot = null;
 
-    public const RESERVED_PATHS = ['api', 'mcp', 'login', 'logout', 'register', 'settings', 'machines', 'services', 'workflows', 'monitors', 'backups', 'logs', 'members', 'activity', 'billing', 'oauth', 'admin', 'docs', 'build', 'storage', 'images'];
+    public const RESERVED_PATHS = ['api', 'mcp', 'login', 'logout', 'register', 'settings', 'machines', 'services', 'websites', 'workflows', 'monitors', 'backups', 'logs', 'members', 'activity', 'billing', 'oauth', 'admin', 'docs', 'build', 'storage', 'images'];
 
     /** @return array{slugs: array<string, string>, hosts: array<string, array{workspace: int, slug: string, purpose: string, page: string|null, path: string|null}>} */
     public static function map(): array

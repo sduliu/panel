@@ -3,8 +3,10 @@
 namespace App\Mcp\Tools;
 
 use App\Mcp\ToolGroup;
+use App\Mcp\Tools\Import\CopyImportData;
 use App\Mcp\Tools\Import\GetImport;
 use App\Mcp\Tools\Import\ImportFromDokploy;
+use App\Mcp\Tools\Import\MoveImport;
 
 final class ImportTools implements ToolGroup
 {
@@ -13,6 +15,8 @@ final class ImportTools implements ToolGroup
         return [
             ImportFromDokploy::class,
             GetImport::class,
+            MoveImport::class,
+            CopyImportData::class,
         ];
     }
 }

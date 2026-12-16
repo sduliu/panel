@@ -12,10 +12,18 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import { onWorkspace } from '@/lib/workspaceRoute';
+import WebsiteMonitorAction from '@/components/websites/WebsiteMonitorAction.vue';
+import type {
+    Website,
+    WebsiteMonitorSettings,
+} from '@/components/websites/websites';
 import servicesRoutes from '@/routes/workspace/machines/services';
 
 const props = defineProps<{
     urls: string[];
+    websites: Website[];
+    serviceName: string;
+    monitorSettings: WebsiteMonitorSettings;
     workspaceSlug: string;
     machineId: number;
     serviceKey: string;
@@ -63,7 +71,7 @@ async function save(): Promise<void> {
         if (answer.ok) {
             links.value = answer.data.urls;
             editing.value = false;
-            router.reload({ only: ['websiteLinks'] });
+            router.reload({ only: ['websiteLinks', 'websites'] });
         } else {
             error.value = answerError(
                 answer,
@@ -95,20 +103,34 @@ async function save(): Promise<void> {
                 @click="edit"
             />
         </div>
-        <a
-            v-for="url in links"
-            :key="url"
-            :href="url"
-            target="_blank"
-            rel="noopener noreferrer"
-            :aria-label="$t('Open :name', { name: url })"
-            :title="url"
-            class="text-[13px]/5 break-all text-fg-primary underline decoration-fg-faint underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2"
-            >{{ url }} ↗</a
+        <div
+            v-for="website in websites"
+            :key="website.url"
+            class="flex flex-wrap items-center gap-x-2 gap-y-1"
         >
-        <span v-if="links.length === 0" class="text-[12px]/4 text-fg-muted">{{
-            $t('No website links yet')
-        }}</span>
+            <a
+                :href="website.url"
+                target="_blank"
+                rel="noopener noreferrer"
+                :aria-label="$t('Open :name', { name: website.url })"
+                class="text-[13px]/5 break-all text-fg-primary underline decoration-fg-faint underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2"
+                >{{ website.url }} ↗</a
+            >
+            <span class="text-xs text-fg-muted">{{
+                website.source === 'manual' ? $t('Manual') : $t('Discovered')
+            }}</span>
+            <WebsiteMonitorAction
+                :website="website"
+                :machine-id="machineId"
+                :service-name="serviceName"
+                :settings="monitorSettings"
+            />
+        </div>
+        <span
+            v-if="websites.length === 0"
+            class="text-[12px]/4 text-fg-muted"
+            >{{ $t('No website links yet') }}</span
+        >
     </div>
     <Dialog v-model:open="editing">
         <DialogContent

@@ -75,6 +75,7 @@ export type Machine = {
             icon?: string | null;
             hidden?: boolean;
             logsMuted?: boolean;
+            website?: { url: string; count: number } | null;
             kind: string;
             manager: string;
             status: string;

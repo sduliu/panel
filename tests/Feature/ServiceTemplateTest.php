@@ -7,8 +7,10 @@ use App\Models\Machine;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\Monitors\HostResolver;
+use App\Support\ServiceTemplates\RepositoryDetector;
 use App\Support\ServiceTemplates\ServiceTemplate;
 use App\Support\ServiceTemplates\ServiceTemplateCatalog;
+use App\Support\ServiceTemplates\TemplateDeployment;
 use GuzzleHttp\Exception\ResponseException;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Response as Psr7Response;
@@ -44,10 +46,10 @@ function sentJob(): array
     return json_decode($command->body(), true)['command']['job'];
 }
 
-test('the catalog has four hundred and fifty-one valid templates and every compose variable is provided', function () {
+test('the catalog has four hundred and fifty-four valid templates and every compose variable is provided', function () {
     $templates = app(ServiceTemplateCatalog::class)->all();
 
-    expect($templates)->toHaveCount(451);
+    expect($templates)->toHaveCount(454);
 
     foreach ($templates as $template) {
         expect(in_array($template->category, ServiceTemplate::CATEGORIES, true))->toBeTrue();
@@ -111,6 +113,27 @@ test('a database template deploys its compose file with a generated password', f
         ->and($response->json('generated.0.value'))->toBe($job['env']['POSTGRES_PASSWORD']);
 });
 
+test('a database template runs another tag of its image when one is asked for, and is the same deploy as before without one', function () {
+    $template = app(ServiceTemplateCatalog::class)->find('postgres');
+    $machine = Machine::factory()->create();
+    $plain = new TemplateDeployment($template, $machine, ['service' => 'db']);
+    $tagged = new TemplateDeployment($template, $machine, ['service' => 'db', 'tag' => '16-alpine']);
+    $sent = fn (TemplateDeployment $d) => json_decode(json_encode($d->job()), true);
+
+    expect($plain->commit())->toBe(sha1("postgres\n".json_encode($template->files)))
+        ->and($sent($plain)['files']['compose.yaml'])->toBe($template->files['compose.yaml'])
+        ->and($tagged->commit())->not->toBe($plain->commit())
+        ->and($sent($tagged)['files']['compose.yaml'])->toContain("image: postgres:16-alpine\n")->toContain("- data:/var/lib/postgresql/data\n")
+        // What a deploy ran on is read back from it, so a copy of it runs the same.
+        ->and(TemplateDeployment::tagOf($template, $sent($tagged)))->toBe('16-alpine')
+        ->and(TemplateDeployment::tagOf($template, $sent($plain)))->toBeNull()
+        // PostgreSQL 18 keeps its data a folder up.
+        ->and($sent(new TemplateDeployment($template, $machine, ['service' => 'db', 'tag' => '18']))['files']['compose.yaml'])
+        ->toContain("image: postgres:18\n")->toContain("- data:/var/lib/postgresql\n")->not->toContain('/var/lib/postgresql/data')
+        // Not a tag Docker takes.
+        ->and($sent(new TemplateDeployment($template, $machine, ['service' => 'db', 'tag' => '16 && rm']))['files']['compose.yaml'])->toBe($template->files['compose.yaml']);
+});
+
 test('Stalwart 1 keeps its config and publishes the domain as its public URL', function () {
     [$workspace, $machine, $url] = templateMachine();
     $machine->forceFill(['daemon_version' => '0.1.1-pre.52'])->save();
@@ -165,6 +188,52 @@ test('a typed Stalwart public URL is kept', function () {
     ])->assertAccepted();
 
     expect(sentJob()['env']['STALWART_PUBLIC_URL'])->toBe('https://mail.acme.io:8443');
+});
+
+test('ChainOS takes its https domain as its address, and the tunnel address when it has none', function () {
+    [$workspace, , $url] = templateMachine();
+
+    $this->actingAs($workspace->owner)->postJson($url, [
+        'template' => 'chainos',
+        'service' => 'flows',
+        'domain' => 'flows.acme.io',
+    ])->assertAccepted();
+
+    $job = sentJob();
+    $compose = $job['files']['compose.yaml'];
+
+    expect($job['env']['APP_URL'])->toBe('https://flows.acme.io')
+        ->and($job['env']['PORT'])->toBe('5690')
+        ->and($job['health']['path'])->toBe('/api/auth/ok')
+        ->and($compose)->toContain('image: ghcr.io/ahm0xc/chainos:latest')
+        ->and($compose)->toContain('BETTER_AUTH_URL: ${APP_URL}')
+        ->and($compose)->toContain('export BETTER_AUTH_URL="http://127.0.0.1:${PORT}"')
+        ->and($compose)->toContain('127.0.0.1:${PORT}:5690')
+        ->and($compose)->toContain('data:/data');
+});
+
+test('OpenBao keeps its data in raft on the 2.7 image, since OpenBao 2.7.0 has no file storage', function () {
+    [$workspace, , $url] = templateMachine();
+
+    $this->actingAs($workspace->owner)->postJson($url, [
+        'template' => 'openbao',
+        'service' => 'openbao',
+        'port' => 8200,
+    ])->assertAccepted();
+
+    $job = sentJob();
+    $compose = $job['files']['compose.yaml'];
+    $config = $job['files']['openbao.hcl'];
+
+    expect($compose)->toContain('image: openbao/openbao:2.7')
+        ->and($compose)->not->toContain(':latest')
+        // The image makes /openbao/file and lets OpenBao write to it, so the volume stays there.
+        ->and($compose)->toContain('data:/openbao/file')
+        ->and($config)->toContain('storage "raft"')
+        ->and($config)->toContain('path    = "/openbao/file/raft"')
+        ->and($config)->toContain('node_id = "openbao"')
+        ->and($config)->toContain('cluster_addr  = "http://127.0.0.1:8201"')
+        ->and($config)->not->toContain('storage "file"');
 });
 
 test('Supabase gets its anon and service role keys signed with the JWT secret it generates', function () {
@@ -605,4 +674,29 @@ test('a template that doesn\'t run a Compose file from the repository still turn
         'service' => 'excalidraw',
         'compose_file' => 'docker/compose.yaml',
     ])->assertUnprocessable()->assertJsonValidationErrors('compose_file');
+});
+
+test('Laravel Rust and Laravel Go apps are told apart from plain Rust and Go', function () {
+    $detector = app(RepositoryDetector::class);
+
+    $rust = $detector->match(['Cargo.toml', 'package.json'], [
+        'Cargo.toml' => "[package]\nname = \"example-app\"\n\n[dependencies]\nlaravel-rust = { version = \"0.1\", features = [\"database-postgres\"] }\ntokio = \"1\"\n",
+    ]);
+    $go = $detector->match(['go.mod', 'package.json'], [
+        'go.mod' => "module app\n\ngo 1.27\n\nrequire go.laravel.com v0.1.1\n",
+    ]);
+
+    expect($rust)->toMatchArray(['template' => 'laravel-rust', 'framework' => 'Laravel Rust', 'type' => RepositoryDetector::TYPE_WEB])
+        ->and($go)->toMatchArray(['template' => 'laravel-go', 'framework' => 'Laravel Go', 'type' => RepositoryDetector::TYPE_WEB])
+        ->and($detector->match(['Cargo.toml'], ['Cargo.toml' => "[dependencies]\naxum = \"0.8\"\n"])['template'])->toBe('rust')
+        ->and($detector->match(['go.mod'], ['go.mod' => "module shop\n\ngo 1.23\n"])['template'])->toBe('go');
+
+    foreach (['laravel-rust', 'laravel-go'] as $slug) {
+        $template = app(ServiceTemplateCatalog::class)->find($slug);
+
+        expect($template->port)->toBe(8000)
+            ->and($template->health)->toBe('/up')
+            ->and(array_column($template->env, 'key'))->toContain('APP_KEY', 'APP_URL', 'DATABASE_URL')
+            ->and($template->files['.serveros/Dockerfile'])->toContain('SERVER_HOST=0.0.0.0', 'migrate --force');
+    }
 });
