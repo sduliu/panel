@@ -89,6 +89,19 @@ test('a report queues public icons before the first visit and supplies a fallbac
     Cache::put((new RefreshWebsiteIcon($origin))->uniqueId(), ['url' => $icon, 'refresh' => now()->addDay()->timestamp]);
     $this->actingAs($workspace->owner)->get($workspace->url('/websites'))->assertInertia(fn (Assert $page) => $page
         ->where('websites.0.iconUrl', $icon)->where('websites.1.iconUrl', $icon));
+    Cache::forget((new RefreshWebsiteIcon($origin))->uniqueId());
+    $routes = $body['routes'];
+    $routes[0]['icon'] = base64_encode($this->svg);
+    WebsiteReport::replace($machine, now()->addMinutes(5)->timestamp, $routes);
+    $this->get($workspace->url('/websites'))->assertInertia(fn (Assert $page) => $page
+        ->where('websites.0.iconUrl', $icon)->where('websites.1.iconUrl', $icon)
+        ->where('websites.1.iconPending', false));
+});
+
+test('animated favicons keep only validated static artwork', function () {
+    $animated = str_replace('</svg>', '<animate attributeName="x"/><animateTransform/><animate/></svg>', $this->svg);
+    expect(WebsiteIconImage::encode($animated))->toBe(WebsiteIconImage::encode($this->svg))
+        ->and(WebsiteIconImage::encode(str_replace('</svg>', '<script/></svg>', $animated)))->toBeNull();
 });
 
 test('the directory queues one refresh per origin and delivers cached icons in the page', function () {

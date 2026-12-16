@@ -48,6 +48,12 @@ final class WebsiteIconImage
         if (! @$doc->loadXML($bytes, LIBXML_NONET) || $doc->documentElement?->tagName !== 'svg') {
             return null;
         }
+        // Keep the base artwork of animated favicons. Validate the remaining tree as usual.
+        foreach (['animate', 'animateTransform'] as $tag) {
+            foreach (iterator_to_array($doc->getElementsByTagName($tag)) as $animation) {
+                $animation->remove();
+            }
+        }
         $allowed = ['svg', 'g', 'title', 'desc', 'defs', 'text', 'path', 'rect', 'line', 'circle', 'ellipse', 'polygon', 'polyline',
             'linearGradient', 'radialGradient', 'stop', 'clipPath', 'mask', 'filter', 'feDropShadow', 'use', 'symbol'];
         foreach ($doc->getElementsByTagName('*') as $node) {

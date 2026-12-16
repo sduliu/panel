@@ -101,8 +101,7 @@ final class WebsitesController
         $rows = [];
         $icons = [];
         $keys = [];
-        $publicIcons = [];
-        $localBackends = [];
+        $containerRows = [];
         $panel = WebsiteAddress::parse((string) config('app.url'));
         foreach ($machines as $machine) {
             foreach ((new ServiceWebsites($machine))->directory() as $target => $row) {
@@ -137,11 +136,10 @@ final class WebsitesController
                 if ($icon === null && ($job = RefreshWebsiteIcon::forLink($link)) !== null) {
                     $keys[count($rows)] = $job->uniqueId();
                     $icons[$job->uniqueId()] = $job;
-                    if ($backend && ExistingSites::containerOf($service) !== null) {
-                        $publicIcons[$machine->id][$key][] = $job->uniqueId();
-                    }
-                } elseif ($backend && $icon === null && ! $link['canMonitor'] && isset($link['via'])) {
-                    $localBackends[count($rows)] = [$machine->id, $key];
+                }
+                if ($backend && ExistingSites::containerOf($service) !== null && $target !== $panel?->url
+                    && $link['source'] === 'discovered' && ! isset($url['path'])) {
+                    $containerRows[$machine->id.':'.$key][] = count($rows);
                 }
                 $rows[] = [
                     ...$monitors->forLinks([$row['link']], $machine->id)[0],
@@ -163,17 +161,29 @@ final class WebsitesController
 
         $cached = RefreshWebsiteIcon::refreshDue($icons);
         $async = config('queue.default') !== 'sync';
-        foreach ($localBackends as $index => [$machineId, $serviceKey]) {
-            foreach ($publicIcons[$machineId][$serviceKey] ?? [] as $key) {
-                if (isset($cached[$key]['url'])) {
-                    $rows[$index]['iconUrl'] = $cached[$key]['url'];
-                    break;
-                }
-            }
-        }
         foreach ($keys as $index => $key) {
             $rows[$index]['iconUrl'] = $cached[$key]['url'] ?? null;
             $rows[$index]['iconPending'] = $async && ! isset($cached[$key]);
+        }
+        // Only borrow a single unambiguous image from the opposite side of the same container.
+        foreach ($containerRows as $indices) {
+            if (count($indices) < 2) {
+                continue;
+            }
+            $images = [];
+            foreach ($indices as $index) {
+                if (isset($rows[$index]['iconUrl'])) {
+                    $images[(int) $rows[$index]['canMonitor']][] = $rows[$index]['iconUrl'];
+                }
+            }
+            $images = array_map('array_unique', $images);
+            foreach ($indices as $index) {
+                $fallbacks = $images[(int) ! $rows[$index]['canMonitor']] ?? [];
+                if (count($fallbacks) === 1 && ! isset($rows[$index]['iconUrl'])) {
+                    $rows[$index]['iconUrl'] = $fallbacks[0];
+                    $rows[$index]['iconPending'] = false;
+                }
+            }
         }
 
         return $rows;

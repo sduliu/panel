@@ -152,7 +152,7 @@ final class ServiceWebsites
                 if (isset($route['port']) && ($address = WebsiteAddress::parse($route['url'])) !== null) {
                     $rows[$address->url] ??= [
                         'service' => null, 'rank' => 0,
-                        'name' => $route['title'] ?? (trim((string) parse_url($address->url, PHP_URL_PATH), '/') ?: $address->host.':'.$route['port']),
+                        'name' => self::reportedTitle($address, $route) ?? $address->host.':'.$route['port'],
                         'link' => self::reported($address, $route),
                     ];
                 }
@@ -182,8 +182,18 @@ final class ServiceWebsites
     {
         return [
             ...self::link($address, 'discovered'),
-            'via' => $route['via'], 'title' => $route['title'] ?? null, 'iconUrl' => $route['iconUrl'] ?? null,
+            'via' => $route['via'], 'title' => self::reportedTitle($address, $route), 'iconUrl' => $route['iconUrl'] ?? null,
         ];
+    }
+
+    /** @param Route $route */
+    private static function reportedTitle(WebsiteAddress $address, array $route): ?string
+    {
+        if (! isset($route['port']) || isset($route['title'])) {
+            return $route['title'] ?? null;
+        }
+
+        return mb_substr(trim((string) parse_url($address->url, PHP_URL_PATH), '/'), 0, 80) ?: null;
     }
 
     /**

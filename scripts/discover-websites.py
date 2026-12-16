@@ -29,6 +29,7 @@ HTTP_PORTS = {
 }
 
 MAX_ICON = 65536
+MAX_PNG = 2 * 1024 * 1024
 
 
 class IconLinks(HTMLParser):
@@ -44,7 +45,27 @@ class IconLinks(HTMLParser):
                 self.links.append(fields.get("href") or "")
 
 
+def thumbnail(data):
+    # Some apps advertise a full-size app icon. Use the system PNG decoder
+    # where available, keeping the same small report even for a large source.
+    width, height = struct.unpack(">II", data[16:24])
+    if max(width, height) > 1024 or len(data) > MAX_PNG or not Path("/usr/bin/convert").is_file():
+        return None
+    try:
+        return subprocess.check_output(
+            ["/usr/bin/convert", "-limit", "thread", "1", "-limit", "disk", "0",
+             "png:-[0]", "-thumbnail", "48x48>", "-strip", "png:-"],
+            input=data, stderr=subprocess.DEVNULL, timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def icon_bytes(data):
+    if len(data) > MAX_ICON and data.startswith(b"\x89PNG\r\n\x1a\n"):
+        data = thumbnail(data)
+        if not data:
+            return None
     if data.startswith(b"\0\0\1\0") and len(data) > 32768:
         # Keep one complete frame near the rendered size, including its ICO directory.
         count = int.from_bytes(data[4:6], "little")
@@ -73,7 +94,7 @@ def icon_bytes(data):
 def local_icon(url, api, deadline, route=None):
     origin = urlsplit(url)
 
-    def read(path, limit):
+    def read(path, *, image=False):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError
@@ -83,6 +104,9 @@ def local_icon(url, api, deadline, route=None):
             conn.request("GET", path, headers={"Accept-Encoding": "identity"})
             response = conn.getresponse()
             if response.status == 200:
+                limit = 262144 if image else 131072
+                if image and (response.getheader("Content-Type") or "").split(";")[0] == "image/png":
+                    limit = MAX_PNG + 1
                 return response.read(limit), None
             return b"", response.getheader("Location") if 300 <= response.status < 400 else None
         finally:
@@ -96,7 +120,7 @@ def local_icon(url, api, deadline, route=None):
 
     def read_icon(path):
         for _ in range(3):
-            data, location = read(path, 262144)
+            data, location = read(path, image=True)
             if not location:
                 return icon_bytes(data)
             path = same_origin(urljoin(url, path), location)
@@ -109,7 +133,7 @@ def local_icon(url, api, deadline, route=None):
         return icon
     path = "/management.html" if api else origin.path or "/"
     for _ in range(3):
-        page, location = read(path, 131072)
+        page, location = read(path)
         if not location:
             break
         path = same_origin(urljoin(url, path), location)
@@ -124,7 +148,7 @@ def local_icon(url, api, deadline, route=None):
             return icon
     parser = IconLinks()
     parser.feed(html)
-    for href in parser.links[:4]:
+    for href in list(dict.fromkeys(parser.links))[:4]:
         if href.startswith("data:image/"):
             meta, _, value = href.partition(",")
             raw = base64.b64decode(value, validate=True) if meta.endswith(";base64") else unquote_to_bytes(value)

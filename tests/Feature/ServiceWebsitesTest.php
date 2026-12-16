@@ -119,9 +119,11 @@ test('website reports identify local handlers, retain titles, and sign only a ch
     $send([[...$ui, 'port' => 0]], $current)->assertUnprocessable();
     $send([$ui, [...$studio, 'title' => 'Studio']], str_repeat('0', 64))->assertOk();
     $this->travel(5)->minutes();
-    $send([$ui, $studio], $current)->assertNoContent();
+    $path = [...$ui, 'url' => 'https://node.tail123.ts.net/paseo'];
+    $send([$ui, $studio, $path], $current)->assertNoContent();
     $rows = (new ServiceWebsites($machine))->directory();
-    expect($rows)->toHaveCount(2)
+    expect($rows)->toHaveCount(3)
+        ->and($rows[$path['url']]['name'])->toBe('paseo')
         ->and($rows[$ui['url']]['service']['name'])->toBe('nginx-ui')
         ->and($rows[$studio['url']]['service'])->toBeNull()
         ->and($rows[$studio['url']]['name'])->toBe('Studio')
