@@ -65,6 +65,9 @@ def main() -> int:
         "API keys": "API 密钥",
         "Something went wrong on this page. Reload it and try again.": "此页面出了点问题。请重新加载后再试。",
         "Website directory": "网站目录",
+        "Serverless apps": "无服务器应用",
+        "Deploy #:number started.": "已开始部署 #:number。",
+        "Metrics tokens": "指标令牌",
     }
     print(f"keys es={len(es)} zh-CN={len(zh)}")
     print("spot checks:")
