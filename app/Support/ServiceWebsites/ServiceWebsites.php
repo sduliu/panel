@@ -11,14 +11,14 @@ use App\Support\Traffic\ExistingSites;
 /**
  * @phpstan-import-type Site from ExistingSites
  *
- * @phpstan-type Website array{url: string, host: string, source: 'manual'|'discovered', canMonitor: bool, via?: string}
+ * @phpstan-type Website array{url: string, host: string, source: 'manual'|'discovered', canMonitor: bool, via?: string, iconUrl?: string|null}
  */
 final class ServiceWebsites
 {
     /** @var list<Site> */
     private readonly array $sites;
 
-    /** @var array<string, list<array{container: string, url: string, via: string}>> */
+    /** @var array<string, list<array{container: string, url: string, via: string, iconUrl?: string|null}>> */
     private readonly array $routes;
 
     public function __construct(private readonly Machine $machine)
@@ -53,6 +53,7 @@ final class ServiceWebsites
             $address = WebsiteAddress::parse($route['url']);
             if ($address !== null) {
                 $links[$address->url] ??= [...self::link($address, 'discovered'), 'via' => $route['via']];
+                $links[$address->url]['iconUrl'] = $route['iconUrl'] ?? null;
             }
         }
         $matches = ExistingSites::forService($this->machine, $service, $this->sites);

@@ -11,6 +11,7 @@ use App\Support\Audit\Audited;
 use App\Support\Deploys\ServiceLabels;
 use App\Support\ServiceWebsites\ServiceWebsites;
 use App\Support\ServiceWebsites\WebsiteAddress;
+use App\Support\ServiceWebsites\WebsiteIconImage;
 use App\Support\ServiceWebsites\WebsiteMonitors;
 use App\Support\Traffic\ExistingSites;
 use Illuminate\Http\JsonResponse;
@@ -101,6 +102,7 @@ final class WebsitesController
         $rows = [];
         $icons = [];
         $keys = [];
+        $panel = WebsiteAddress::parse((string) config('app.url'));
         foreach ($machines as $machine) {
             foreach ((new ServiceWebsites($machine))->directory() as $target => $row) {
                 $service = $row['service'];
@@ -114,8 +116,12 @@ final class WebsitesController
                     $machine->id, $key, $row['link']['canMonitor'], $url['scheme'], $url['port'] ?? null,
                     $url['path'] ?? '', $url['query'] ?? null,
                 ], JSON_THROW_ON_ERROR) : null;
-                $icon = $backend ? $service['icon'] : null;
                 $link = $row['link'];
+                $icon = ($backend ? $service['icon'] : null) ?? $link['iconUrl'] ?? null;
+                // A tunnel can resolve the panel's own hostname to a private Docker address.
+                if ($icon === null && $target === $panel?->url) {
+                    $icon = WebsiteIconImage::encode((string) file_get_contents(public_path('favicon.ico')));
+                }
                 $image = preg_split('/[:@]/', basename((string) ($service['details']['image'] ?? '')))[0] ?? '';
                 $name = $row['name'];
                 if (isset($link['via']) && ! isset($service['label'])) {

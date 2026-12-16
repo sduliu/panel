@@ -16,7 +16,8 @@ final class WebsiteReportController
     {
         abort_unless(Edition::selfHosted(), 404);
         $body = $request->getContent();
-        abort_if(strlen($body) > 65536, 413);
+        // Leave the original 64 KiB route budget available alongside local icons.
+        abort_if(strlen($body) > 65536 + 262144, 413);
         $machine = Machine::where('uid', $uid)->first();
         abort_unless($machine && hash_equals(
             hash_hmac('sha256', $body, WebsiteReport::signingKey($machine)),
@@ -27,10 +28,11 @@ final class WebsiteReportController
         $data = Validator::make($request->json()->all(), [
             'at' => ['required', 'integer'],
             'routes' => ['present', 'array', 'list', 'max:256'],
-            'routes.*' => ['array:container,url,via'],
+            'routes.*' => ['array:container,url,via,icon'],
             'routes.*.container' => ['required', 'string', 'max:255', 'regex:/^[a-zA-Z0-9_.-]+$/D'],
             'routes.*.url' => ['required', 'string', 'max:1024', 'not_regex:/[?#]/'],
             'routes.*.via' => ['required', 'in:docker,tailscale,cloudflare'],
+            'routes.*.icon' => ['sometimes', 'string', 'max:87384'],
         ])->validate();
         abort_if(abs(now()->timestamp - $data['at']) > 120, 403);
         foreach ($data['routes'] as $route) {
