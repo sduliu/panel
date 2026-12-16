@@ -56,6 +56,7 @@ use Illuminate\Support\Facades\Storage;
  * @property array<string, mixed>|null $inventory
  * @property array<string, string>|null $service_labels names given to services in the panel
  * @property array<string, list<string>>|null $service_links website URLs, by ServiceLabels::identity()
+ * @property array<string, array{url: string, name: string|null, note: string|null, standalone: bool}>|null $website_directory
  * @property array<string, array<string, mixed>>|null $app_settings per deployed app, by its name
  * @property CarbonImmutable|null $rescan_wanted_at a rescan to send when the machine next reports in
  * @property string|null $icon_path an uploaded icon, on the public disk
@@ -156,6 +157,7 @@ class Machine extends Model
             'inventory' => 'array',
             'service_labels' => 'array',
             'service_links' => 'array',
+            'website_directory' => 'array',
             'app_settings' => 'array',
             'rescan_wanted_at' => 'datetime',
             'service_icons' => 'array',

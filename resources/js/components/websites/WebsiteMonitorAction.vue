@@ -4,20 +4,21 @@ import { trans } from 'laravel-vue-i18n';
 import { computed, ref, watch } from 'vue';
 import DashButton from '@/components/dash/DashButton.vue';
 import StatusBadge from '@/components/dash/StatusBadge.vue';
-import { answerError, sendJson } from '@/components/integrations/cloudflare';
+import { answerError } from '@/components/integrations/cloudflare';
 import { statusLook } from '@/components/monitors/monitors';
 import type {
     Website,
     WebsiteMonitor,
     WebsiteMonitorSettings,
 } from './websites';
-import { workspacePath } from '@/lib/workspaceRoute';
+import { addWebsiteMonitor } from './websites';
 
 const props = defineProps<{
     website: Website;
     machineId: number;
     serviceName: string;
     settings: WebsiteMonitorSettings;
+    disabled?: boolean;
 }>();
 
 const busy = ref(false);
@@ -50,20 +51,11 @@ async function add(): Promise<void> {
     busy.value = true;
     error.value = '';
     try {
-        const answer = await sendJson<{ monitor: WebsiteMonitor }>(
-            'POST',
-            workspacePath('/monitors'),
-            {
-                name: Array.from(props.serviceName || props.website.host)
-                    .slice(0, 80)
-                    .join(''),
-                machine_id: props.machineId,
-                type: 'http',
-                url: props.website.url.split('#')[0],
-                interval: props.settings.interval,
-                timeout: 10,
-                alerts: true,
-            },
+        const answer = await addWebsiteMonitor(
+            props.website,
+            props.serviceName,
+            props.machineId,
+            props.settings.interval,
         );
         if (answer.ok && answer.data.monitor) {
             saved.value = answer.data.monitor;
@@ -99,6 +91,7 @@ async function add(): Promise<void> {
             size="sm"
             :label="$t('Add to monitors')"
             :loading="busy"
+            :disabled="disabled"
             @click="add"
         />
         <span

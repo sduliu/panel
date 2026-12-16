@@ -14,6 +14,7 @@ class ServiceWebsiteServiceProvider extends ServiceProvider
     {
         $extensions->routes(Extensions::WORKSPACE, function (): void {
             Route::get('websites', WebsitesController::class)->name('workspace.websites.index');
+            Route::put('websites', [WebsitesController::class, 'save'])->name('workspace.websites.save');
         });
         $extensions->addNavItem(new NavItem(
             key: 'websites', label: 'Website directory', icon: 'globe', path: '/websites',

@@ -1,4 +1,6 @@
 import type { MonitorStatus } from '@/components/monitors/monitors';
+import { sendJson } from '@/components/integrations/cloudflare';
+import { workspacePath } from '@/lib/workspaceRoute';
 
 export type WebsiteMonitor = {
     id: number;
@@ -26,6 +28,35 @@ export type WebsiteMonitorSettings = {
 export type WebsiteRow = Website & {
     machineId: number;
     machineName: string;
-    serviceName: string;
-    serviceHref: string;
+    name: string;
+    customName: string | null;
+    note: string | null;
+    standalone: boolean;
+    serviceName: string | null;
+    serviceHref: string | null;
 };
+
+export type WebsiteMachine = { id: number; name: string; online: boolean };
+
+export function addWebsiteMonitor(
+    website: Website,
+    name: string,
+    machineId: number,
+    interval: number,
+) {
+    return sendJson<{ monitor: WebsiteMonitor }>(
+        'POST',
+        workspacePath('/monitors'),
+        {
+            name: Array.from(name || website.host)
+                .slice(0, 80)
+                .join(''),
+            machine_id: machineId,
+            type: 'http',
+            url: website.url.split('#')[0],
+            interval,
+            timeout: 10,
+            alerts: true,
+        },
+    );
+}

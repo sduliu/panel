@@ -118,6 +118,70 @@ test('the website directory excludes package-hosted machines', function () {
             ->where('websites', fn ($rows) => $rows->pluck('machineId')->unique()->all() === [$machine->id]));
 });
 
+test('a website belongs to its upstream ahead of the proxy, its admin UI and Docker', function () {
+    $workspace = Workspace::factory()->create();
+    $machine = serviceWebsiteMachine($workspace);
+    $system = fn (string $name) => ['key' => "systemd:{$name}.service", 'name' => $name, 'manager' => 'systemd', 'ports' => [18080]];
+    $portal = $machine->inventory['services'][0];
+    $services = [$system('docker'), $system('nginx-ui'), $system('nginx'), $portal];
+    $machine->forceFill([
+        'inventory' => ['services' => $services],
+        'service_links' => null,
+        'traffic_sites' => ExistingSites::stored([
+            ['site' => 'nginx.portal', 'server' => 'nginx', 'names' => ['portal.example.com'], 'upstream_ports' => [18080]],
+            ['site' => 'nginx.static', 'server' => 'nginx', 'names' => ['static.example.com'], 'configs' => ['/etc/nginx/docs.conf']],
+            ['site' => 'nginx.aliases', 'server' => 'nginx', 'names' => ['a.example.com', 'b.example.com']],
+            ['site' => 'nginx-portal.any', 'server' => 'nginx', 'names' => ['_'], 'container' => 'portal', 'catch_all' => true],
+        ]),
+    ])->save();
+    $this->actingAs($workspace->owner)->get($workspace->url('/websites'))->assertInertia(fn (Assert $page) => $page
+        ->has('websites', 4)
+        ->where('websites.0.name', 'Customer portal')
+        ->where('websites.0.serviceHref', $workspace->url('/machines/'.$machine->id.'/services/docker:123abc'))
+        ->where('websites.1.name', 'docs')
+        ->where('websites.2.name', 'a')->where('websites.3.name', 'b'));
+});
+
+test('directory entries are scoped to a machine and can be renamed, annotated and removed independently', function () {
+    $workspace = Workspace::factory()->create();
+    $first = Machine::factory()->for($workspace)->create(['name' => 'empty']);
+    $second = serviceWebsiteMachine($workspace, 'second');
+    $url = $workspace->url('/websites');
+    $data = ['action' => 'add', 'machineId' => $first->id, 'url' => 'https://WWW.example.com:443/', 'name' => 'Main', 'note' => 'Internal team'];
+    $this->actingAs($workspace->owner)->putJson($url, $data)->assertOk();
+    $this->putJson($url, [...$data, 'url' => 'https://www.example.com#top'])->assertJsonValidationErrors('url');
+    $this->putJson($url, [...$data, 'action' => 'edit', 'machineId' => $second->id, 'name' => 'Portal'])->assertOk();
+    $this->get($url)->assertInertia(fn (Assert $page) => $page->has('machines', 2)->has('websites', 4)
+        ->where('websites.0.name', 'Main')->where('websites.0.standalone', true)
+        ->where('websites.0.note', 'Internal team')->where('websites.0.serviceHref', null)
+        ->where('websites.3.name', 'Portal')->where('websites.3.source', 'discovered'));
+    $this->putJson($url, [...$data, 'action' => 'remove', 'machineId' => $second->id])->assertUnprocessable();
+    $this->putJson($url, [...$data, 'action' => 'edit', 'machineId' => $second->id, 'name' => '', 'note' => ''])->assertOk();
+    $this->putJson($url, [...$data, 'action' => 'remove'])->assertOk();
+    $this->get($url)->assertInertia(fn (Assert $page) => $page->has('machines', 2)->has('websites', 3)
+        ->where('websites.2.name', 'Customer portal'));
+    expect($second->fresh()->service_links)->toEqual($second->service_links);
+});
+
+test('directory changes require machine management and a valid address on a counted machine', function () {
+    $workspace = Workspace::factory()->create();
+    $machine = serviceWebsiteMachine($workspace);
+    $viewer = User::factory()->create();
+    $workspace->members()->attach($viewer, ['role' => 'viewer']);
+    $url = $workspace->url('/websites');
+    $data = ['action' => 'add', 'machineId' => $machine->id, 'url' => 'http://192.168.1.10:8080'];
+    $this->actingAs($viewer)->putJson($url, $data)->assertForbidden();
+    $this->actingAs($workspace->owner);
+    foreach (['javascript:alert(1)', 'https://name:pass@example.org', 'file:///home/user'] as $invalid) {
+        $this->putJson($url, [...$data, 'url' => $invalid])->assertJsonValidationErrors('url');
+    }
+    foreach ([Machine::factory()->create(), serviceWebsiteMachine($workspace, 'agent', 'serveros-agents')] as $other) {
+        $this->putJson($url, [...$data, 'machineId' => $other->id])->assertNotFound();
+    }
+    $this->putJson($url, $data)->assertOk();
+    $this->get($url)->assertInertia(fn (Assert $page) => $page->has('machines', 1)->where('websites.3.canMonitor', false));
+});
+
 test('machine and workspace service lists include only the primary website and its count', function () {
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     $machine = serviceWebsiteMachine($workspace);

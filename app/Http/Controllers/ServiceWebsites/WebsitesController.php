@@ -2,11 +2,20 @@
 
 namespace App\Http\Controllers\ServiceWebsites;
 
+use App\Models\Activity;
+use App\Models\Machine;
 use App\Models\Workspace;
-use App\Support\Deploys\AppReleases;
+use App\Support\Audit\AuditContext;
+use App\Support\Audit\Audited;
 use App\Support\Deploys\ServiceLabels;
 use App\Support\ServiceWebsites\ServiceWebsites;
+use App\Support\ServiceWebsites\WebsiteAddress;
 use App\Support\ServiceWebsites\WebsiteMonitors;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -14,40 +23,95 @@ final class WebsitesController
 {
     public function __invoke(Workspace $workspace): Response
     {
+        $machines = $workspace->countedMachines()->orderBy('name')->orderBy('id')->get();
+
         return Inertia::render('workspace/Websites', [
             'workspace' => $workspace->toPageProps(),
-            'websites' => fn () => $this->rows($workspace),
+            'machines' => fn () => $machines->map(fn (Machine $machine) => [
+                'id' => $machine->id, 'name' => $machine->name, 'online' => $machine->isOnline(),
+            ]),
+            'canManage' => Gate::allows('manageMachines', $workspace),
+            'websites' => fn () => $this->rows($workspace, $machines),
             'websiteMonitorSettings' => fn () => WebsiteMonitors::settings($workspace),
         ]);
     }
 
-    /** @return list<array<string, mixed>> */
-    private function rows(Workspace $workspace): array
+    #[Audited]
+    public function save(Request $request, Workspace $workspace): JsonResponse
+    {
+        Gate::authorize('manageMachines', $workspace);
+        $data = $request->validate([
+            'machineId' => ['required', 'integer'],
+            'action' => ['required', 'in:add,edit,remove'],
+            'url' => ['required', 'string', 'max:2048', 'url:http,https'],
+            'name' => ['nullable', 'string', 'max:80'],
+            'note' => ['nullable', 'string', 'max:300'],
+        ]);
+        $address = WebsiteAddress::parse($data['url']);
+        if ($address === null) {
+            throw ValidationException::withMessages(['url' => __('Enter a valid website URL.')]);
+        }
+        $target = WebsiteAddress::target($address->url);
+        DB::transaction(function () use ($workspace, $data, $address, $target) {
+            $machine = $workspace->countedMachines()->lockForUpdate()->findOrFail((int) $data['machineId']);
+            $entries = $machine->website_directory ?? [];
+            $current = $entries[$target] ?? null;
+            $add = $data['action'] === 'add';
+            $exists = isset((new ServiceWebsites($machine))->directory()[$target]);
+            if ($add && $exists) {
+                throw ValidationException::withMessages(['url' => __('This website is already listed on this machine.')]);
+            }
+            abort_unless($add || $exists, 404);
+            $entry = [
+                'url' => $address->url,
+                'name' => $data['name'] ?? null,
+                'note' => $data['note'] ?? null,
+                'standalone' => $add || ($current['standalone'] ?? false),
+            ];
+            if ($data['action'] === 'remove') {
+                abort_unless($current['standalone'] ?? false, 422);
+                unset($entries[$target]);
+            } elseif (! $entry['standalone'] && $entry['name'] === null && $entry['note'] === null) {
+                unset($entries[$target]);
+            } else {
+                $entries[$target] = $entry;
+            }
+            if ($entries === ($machine->website_directory ?? [])) {
+                AuditContext::nothingChanged();
+
+                return;
+            }
+            $machine->forceFill(['website_directory' => $entries ?: null])->save();
+            Activity::record($workspace, 'service.links', $address->host, $machine);
+        }, attempts: 3);
+
+        return response()->json(['saved' => true]);
+    }
+
+    /**
+     * @param  iterable<Machine>  $machines
+     * @return list<array<string, mixed>>
+     */
+    private function rows(Workspace $workspace, iterable $machines): array
     {
         $monitors = new WebsiteMonitors($workspace);
         $rows = [];
-        foreach ($workspace->countedMachines()->orderBy('name')->orderBy('id')->get() as $machine) {
-            $websites = new ServiceWebsites($machine);
-            foreach (AppReleases::visible($machine) as $service) {
-                if (! is_string($service['key'] ?? null)) {
-                    continue;
-                }
-                $links = $websites->links($service);
-                if ($links === []) {
-                    continue;
-                }
-                $key = isset($service['app']) ? 'app:'.$service['app'] : $service['key'];
-                $href = route('workspace.machines.services.show', ['workspace' => $workspace->slug, 'machine' => $machine->id, 'service' => $key]);
-                $name = ServiceLabels::display($machine, $service);
-                foreach ($monitors->forLinks($links, $machine->id) as $link) {
-                    $rows[] = [
-                        ...$link,
-                        'machineId' => $machine->id,
-                        'machineName' => $machine->name,
-                        'serviceName' => $name,
-                        'serviceHref' => $href,
-                    ];
-                }
+        foreach ($machines as $machine) {
+            foreach ((new ServiceWebsites($machine))->directory() as $target => $row) {
+                $service = $row['service'];
+                $entry = $machine->website_directory[$target] ?? null;
+                $key = isset($service['app']) ? 'app:'.$service['app'] : ($service['key'] ?? null);
+                $rows[] = [
+                    ...$monitors->forLinks([$row['link']], $machine->id)[0],
+                    'machineId' => $machine->id,
+                    'machineName' => $machine->name,
+                    'name' => $entry['name'] ?? $row['name'],
+                    'customName' => $entry['name'] ?? null,
+                    'note' => $entry['note'] ?? null,
+                    'standalone' => $entry['standalone'] ?? false,
+                    'serviceName' => $service === null ? null : ServiceLabels::display($machine, $service),
+                    'serviceHref' => $key === null ? null : route('workspace.machines.services.show', ['workspace' => $workspace->slug, 'machine' => $machine->id, 'service' => $key]),
+                ];
             }
         }
 

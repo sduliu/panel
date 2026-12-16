@@ -3,6 +3,8 @@
 namespace App\Support\ServiceWebsites;
 
 use App\Models\Machine;
+use App\Support\Deploys\AppReleases;
+use App\Support\Deploys\ServiceLabels;
 use App\Support\Deploys\ServiceLinks;
 use App\Support\Traffic\ExistingSites;
 
@@ -36,7 +38,23 @@ final class ServiceWebsites
                 $links[WebsiteAddress::target($address->url)] ??= self::link($address, 'manual');
             }
         }
-        foreach (ExistingSites::forService($this->machine, $service, $this->sites)['sites'] as $site) {
+        // Docker reports its containers' published ports. nginx-ui manages configs.
+        // Neither owns every site that those ports or configs describe.
+        $name = strtolower((string) ($service['name'] ?? ''));
+        if (ExistingSites::containerOf($service) === null && in_array($name, ['docker', 'dockerd', 'docker.service', 'docker.socket', 'nginx-ui', 'nginx-ui.service'], true)) {
+            return array_values($links);
+        }
+        $matches = ExistingSites::forService($this->machine, $service, $this->sites);
+        $sites = $matches['sites'];
+        // A container can run its own web server and be the upstream of a host proxy.
+        if ($matches['serves'] && ExistingSites::containerOf($service) !== null) {
+            foreach ($this->sites as $site) {
+                if (! ExistingSites::serves($service, $site) && ExistingSites::ties($service, $site)) {
+                    $sites[] = $site;
+                }
+            }
+        }
+        foreach ($sites as $site) {
             if ($site['shared'] || $site['catchAll'] || $site['manual']) {
                 continue;
             }
@@ -49,6 +67,72 @@ final class ServiceWebsites
         }
 
         return array_values($links);
+    }
+
+    /**
+     * Keep the strongest service association for each HTTP target on this machine.
+     *
+     * @return array<string, array{link: Website, service: array<string, mixed>|null, name: string, rank: int}>
+     */
+    public function directory(): array
+    {
+        $byHost = [];
+        foreach ($this->sites as $site) {
+            if ($site['shared'] || $site['catchAll'] || $site['manual']) {
+                continue;
+            }
+            foreach ($site['names'] as $name) {
+                $address = WebsiteAddress::discovered($name);
+                if ($address !== null) {
+                    $byHost[$address->host][] = $site;
+                }
+            }
+        }
+        $rows = [];
+        foreach (AppReleases::visible($this->machine) as $service) {
+            if (! is_string($service['key'] ?? null)) {
+                continue;
+            }
+            foreach ($this->links($service) as $link) {
+                $target = WebsiteAddress::target($link['url']);
+                $name = ServiceLabels::display($this->machine, $service);
+                $rank = $link['source'] === 'manual' ? 5 : 0;
+                $config = null;
+                foreach ($byHost[$link['host']] ?? [] as $site) {
+                    if (ExistingSites::serves($service, $site)) {
+                        if (count($site['names']) === 1) {
+                            $config ??= $site['configs'][0] ?? null;
+                        }
+                    } elseif (in_array(ExistingSites::containerOf($service), $site['apps'], true)) {
+                        $rank = max($rank, 4);
+                    } elseif (ExistingSites::ties($service, $site)) {
+                        $rank = max($rank, isset($service['label']) ? 3 : 2);
+                    }
+                }
+                if ($rank === 0) {
+                    $file = preg_replace('/\.conf$/i', '', basename($config ?? ''));
+                    $name = $file && ! in_array($file, ['default', 'nginx', 'Caddyfile', 'httpd'], true)
+                        ? $file : explode('.', $link['host'])[0];
+                }
+                if (! isset($rows[$target]) || $rank > $rows[$target]['rank']) {
+                    $rows[$target] = compact('link', 'service', 'name', 'rank');
+                }
+            }
+        }
+        foreach ($this->machine->website_directory ?? [] as $entry) {
+            $address = WebsiteAddress::parse($entry['url']);
+            if ($entry['standalone'] && $address !== null) {
+                $target = WebsiteAddress::target($address->url);
+                $rows[$target] = [
+                    'service' => $rows[$target]['service'] ?? null,
+                    'name' => $rows[$target]['name'] ?? $address->host,
+                    'rank' => $rows[$target]['rank'] ?? 0,
+                    'link' => self::link($address, 'manual'),
+                ];
+            }
+        }
+
+        return $rows;
     }
 
     /**
