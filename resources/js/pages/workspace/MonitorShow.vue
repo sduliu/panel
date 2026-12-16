@@ -471,7 +471,12 @@ function figureBorder(i: number): string {
                 <span class="mx-1.5" aria-hidden="true">·</span>
                 <span>
                     <template v-if="monitor.local"
-                        >{{ $t('Private website') }} ·
+                        >{{
+                            monitor.cross
+                                ? $t('Cross-node monitoring')
+                                : $t('Private website')
+                        }}
+                        ·
                     </template>
                     {{ cadence(monitor.interval)
                     }}<template v-if="machine && machineUrl"
@@ -653,11 +658,17 @@ function figureBorder(i: number): string {
                             ? $t('Paused. Resume it to check again.')
                             : monitor.lastCheckedAt
                               ? $t('No checks in the last 7 days.')
-                              : monitor.local
-                                ? $t('Checked on this machine every 5 minutes.')
-                                : $t(
-                                      'The first check runs within a few seconds.',
+                              : monitor.cross
+                                ? $t(
+                                      'Checked across Tailscale every 5 minutes.',
                                   )
+                                : monitor.local
+                                  ? $t(
+                                        'Checked on this machine every 5 minutes.',
+                                    )
+                                  : $t(
+                                        'The first check runs within a few seconds.',
+                                    )
                     }}
                 </p>
             </DashTray>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Head, Link, router } from '@inertiajs/vue3';
-import { Plus, Pencil } from '@lucide/vue';
+import { Plus, Pencil, Network } from '@lucide/vue';
+import { workspacePath } from '@/lib/workspaceRoute';
 import { trans } from 'laravel-vue-i18n';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import DashButton from '@/components/dash/DashButton.vue';
@@ -35,6 +36,7 @@ const props = defineProps<{
     websites: WebsiteRow[];
     machines: WebsiteMachine[];
     canManage: boolean;
+    tailscale: boolean;
     websiteMonitorSettings: WebsiteMonitorSettings;
 }>();
 const query = ref('');
@@ -225,6 +227,12 @@ async function monitorSelected() {
     <Head :title="$t('Website directory')" />
     <WorkspacePage :title="$t('Website directory')" toolbar>
         <template v-if="canManage && machines.length" #actions>
+            <DashButton
+                v-if="tailscale"
+                :icon="Network"
+                :label="$t('Cross-node monitoring')"
+                :href="workspacePath('/tailscale') + '?tab=checks'"
+            />
             <DashButton
                 variant="primary"
                 :icon="Plus"

@@ -20,6 +20,7 @@ const props = defineProps<{
     settings: WebsiteMonitorSettings;
     disabled?: boolean;
     actionOnly?: boolean;
+    probeId?: number;
 }>();
 
 const busy = ref(false);
@@ -57,10 +58,16 @@ async function add(): Promise<void> {
             props.serviceName,
             props.machineId,
             props.settings.interval,
+            props.probeId,
         );
         if (answer.ok && answer.data.monitor) {
             saved.value = answer.data.monitor;
-            router.reload({ only: ['websites', 'websiteMonitorSettings'] });
+            router.reload({
+                only: [
+                    props.probeId ? 'targets' : 'websites',
+                    'websiteMonitorSettings',
+                ],
+            });
         } else {
             error.value = answerError(answer, trans('Could not add monitor.'));
         }
@@ -98,9 +105,11 @@ async function add(): Promise<void> {
             size="sm"
             :label="$t('Add to monitors')"
             :title="
-                website.localCheck
-                    ? $t('Checked on this machine every 5 minutes.')
-                    : undefined
+                probeId
+                    ? $t('Checked across Tailscale every 5 minutes.')
+                    : website.localCheck
+                      ? $t('Checked on this machine every 5 minutes.')
+                      : undefined
             "
             :loading="busy"
             :disabled="disabled"

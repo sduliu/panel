@@ -20,9 +20,10 @@ final class WebsiteMonitors
     /** @var array<int, array<string, Monitor>> */
     private array $machines = [];
 
-    public function __construct(private readonly Workspace $workspace)
+    public function __construct(private readonly Workspace $workspace, ?string $probeUid = null)
     {
         $monitors = $workspace->monitors()->where('type', 'http')->orderBy('id')
+            ->where('probe_machine_uid', $probeUid)
             ->get(['id', 'machine_id', 'local_machine_uid', 'name', 'url', 'status', 'paused', 'last_response_ms']);
         foreach ($monitors as $monitor) {
             $address = WebsiteAddress::parse((string) $monitor->url);

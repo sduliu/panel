@@ -68,6 +68,7 @@ class MonitorRunner
         DB::transaction(function () use ($monitor, $result) {
             $current = Monitor::query()->whereKey($monitor->id)->where('paused', false)
                 ->where('local_machine_uid', $monitor->local_machine_uid)
+                ->where('probe_machine_uid', $monitor->probe_machine_uid)
                 ->where('machine_id', $monitor->machine_id)->where('url', $monitor->url)
                 ->lockForUpdate()->first();
             if (! $current?->isLocal() || ! $current->workspace->isActive()) {

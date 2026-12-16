@@ -50,6 +50,63 @@ beforeEach(function () {
     ];
 });
 
+test('Tailscale reports merge devices and restrict cross-node checks to the selected peer and discovered address', function () {
+    $source = Machine::factory()->for($this->space)->create(['uid' => (string) Str::uuid(), 'name' => 'probe']);
+    $target = [
+        'id' => 'node1', 'name' => 'edge', 'dns' => 'node.tail123.ts.net', 'ips' => ['100.70.0.1'],
+        'owner' => 'user@example.org', 'os' => 'linux', 'online' => true, 'lastSeen' => null, 'subnets' => [], 'version' => '1.2.3',
+    ];
+    $probe = [...$target, 'id' => 'node2', 'name' => 'probe', 'dns' => 'probe.tail123.ts.net', 'ips' => ['100.70.0.2']];
+    $other = [...$target, 'id' => 'node3', 'name' => 'phone', 'dns' => null, 'ips' => ['100.70.0.3'], 'online' => false, 'version' => null];
+    $nodes = ['nodes' => [$probe, $target, $other]];
+    ($this->report)($this->node, ['nodes' => [$target, $probe]])->assertNoContent();
+    $page = $this->space->url('/tailscale');
+    $viewer = User::factory()->create();
+    $this->space->members()->attach($viewer, ['role' => 'viewer']);
+    $this->actingAs($viewer)->get($page)->assertForbidden();
+    $this->actingAs($this->space->owner);
+    $payload = [...$this->payload, 'probe_id' => $source->id];
+    $this->postJson($this->endpoint, $payload)->assertUnprocessable();
+    ($this->report)($source, $nodes)->assertNoContent();
+    $this->get($page)->assertInertia(fn (Assert $view) => $view->component('workspace/Tailscale')
+        ->has('devices', 3)->has('sources', 2)->has('targets', 2)
+        ->where('targets.0.probes.0.id', $source->id)->where('targets.0.probes.0.monitor', null));
+    foreach ([
+        ['probe_id' => $this->node->id], ['probe_id' => Machine::factory()->create()->id],
+        ['url' => $this->privateUrl.'/private'], ['local' => false],
+    ] as $change) {
+        $this->postJson($this->endpoint, [...$payload, ...$change])->assertUnprocessable();
+    }
+    $this->postJson($this->endpoint, $this->payload)->assertCreated();
+    $this->postJson($this->endpoint, $payload)->assertCreated();
+    $this->postJson($this->endpoint, $payload)->assertOk();
+    expect(Monitor::count())->toBe(2);
+    $monitor = Monitor::whereNotNull('probe_machine_uid')->sole();
+    $this->putJson($this->endpoint.'/'.$monitor->id, [...$this->payload, 'name' => 'Peer'])->assertRedirect();
+    expect($monitor->fresh()->probe_machine_uid)->toBe($source->uid);
+    $response = ($this->report)($source, $nodes)->assertOk()->assertHeader('X-Website-Probes');
+    $response->assertExactJson([['id' => $monitor->id, 'peer' => 'node1', 'url' => $this->privateUrl]]);
+    $check = ['id' => $monitor->id, 'url' => $this->privateUrl, 'status' => 200, 'ms' => 38];
+    $result = ['cross' => true, 'checks' => [$check]];
+    ($this->report)($this->node, $result)->assertNoContent();
+    ($this->report)($source, ['checks' => [$check]])->assertNoContent();
+    ($this->report)($source, ['cross' => true, 'checks' => [[...$check, 'url' => $this->routes[4]['url']]]])->assertNoContent();
+    expect($monitor->checks()->count())->toBe(0);
+    ($this->report)($source, $result)->assertNoContent();
+    ($this->report)($source, $result)->assertNoContent();
+    expect($monitor->checks()->sole()->response_ms)->toBe(38)
+        ->and(Monitor::whereNull('probe_machine_uid')->sole()->status)->toBe('pending');
+    $this->get($page)->assertInertia(fn (Assert $view) => $view->where('targets.0.probes.0.monitor.status', 'up')
+        ->where('targets.0.probes.0.code', 200));
+    $this->travel(5)->minutes();
+    ($this->report)($source, ['nodes' => [$probe, $other]])->assertNoContent();
+    ($this->report)($source, $result)->assertNoContent();
+    expect($monitor->checks()->count())->toBe(1);
+    $this->travel(16)->minutes();
+    $this->get($page)->assertInertia(fn (Assert $view) => $view->has('devices', 0)->has('targets', 0));
+    Http::assertNothingSent();
+});
+
 test('one app combines its public and private addresses and keeps private monitor ownership machine-specific', function () {
     $other = Machine::factory()->for($this->space)->create([
         'uid' => (string) Str::uuid(), 'name' => 'second', 'inventory' => $this->node->inventory,

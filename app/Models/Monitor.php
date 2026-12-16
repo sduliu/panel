@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  * @property int $workspace_id
  * @property int|null $machine_id
  * @property string|null $local_machine_uid
+ * @property string|null $probe_machine_uid
  * @property string $name
  * @property string $type
  * @property string|null $url
@@ -196,6 +197,7 @@ class Monitor extends Model
             'target' => $this->target(),
             'machineId' => $this->machine_id,
             'local' => $this->isLocal(),
+            'cross' => $this->probe_machine_uid !== null,
             'interval' => $this->interval_seconds,
             'timeout' => $this->timeout_seconds,
             'expectedStatus' => $this->expected_status,

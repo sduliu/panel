@@ -68,6 +68,7 @@ export function addWebsiteMonitor(
     name: string,
     machineId: number,
     interval: number,
+    probeId?: number,
 ) {
     return sendJson<{ monitor: WebsiteMonitor }>(
         'POST',
@@ -80,6 +81,7 @@ export function addWebsiteMonitor(
             type: 'http',
             url: website.url.split('#')[0],
             local: !!website.localCheck,
+            probe_id: probeId,
             interval: website.localCheck ? 300 : interval,
             timeout: website.localCheck ? 5 : 10,
             alerts: true,

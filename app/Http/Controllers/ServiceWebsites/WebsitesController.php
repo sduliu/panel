@@ -5,11 +5,14 @@ namespace App\Http\Controllers\ServiceWebsites;
 use App\Jobs\RefreshWebsiteIcon;
 use App\Models\Activity;
 use App\Models\Machine;
+use App\Models\MonitorCheck;
 use App\Models\Workspace;
 use App\Support\Audit\AuditContext;
 use App\Support\Audit\Audited;
 use App\Support\Deploys\ServiceLabels;
+use App\Support\Edition;
 use App\Support\ServiceWebsites\ServiceWebsites;
+use App\Support\ServiceWebsites\TailscaleNetwork;
 use App\Support\ServiceWebsites\WebsiteAddress;
 use App\Support\ServiceWebsites\WebsiteIconImage;
 use App\Support\ServiceWebsites\WebsiteMonitors;
@@ -34,8 +37,57 @@ final class WebsitesController
                 'id' => $machine->id, 'name' => $machine->name, 'online' => $machine->isOnline(),
             ]),
             'canManage' => Gate::allows('manageMachines', $workspace),
+            'tailscale' => Edition::selfHosted() && Gate::allows('manageMachines', $workspace),
             'websites' => fn () => $this->rows($workspace, $machines),
             'websiteMonitorSettings' => fn () => WebsiteMonitors::settings($workspace),
+        ]);
+    }
+
+    public function tailscale(Workspace $workspace): Response
+    {
+        abort_unless(Edition::selfHosted(), 404);
+        Gate::authorize('manageMachines', $workspace);
+        $network = new TailscaleNetwork($workspace);
+        $sources = [];
+        foreach ($network->machines as $machine) {
+            $sources[$machine->id] = ['id' => $machine->id, 'name' => $machine->name];
+        }
+        $monitors = $workspace->monitors()->whereNotNull('probe_machine_uid')
+            ->addSelect(['last_code' => MonitorCheck::select('status_code')
+                ->whereColumn('monitor_id', 'monitors.id')->latest('id')->limit(1)])
+            ->get()->keyBy(fn ($monitor) => $monitor->probe_machine_uid.':'.$monitor->machine_id.':'.$monitor->url);
+        $targets = [];
+        foreach ($this->rows($workspace, $network->machines) as $row) {
+            if (! ($row['localCheck'] ?? false)) {
+                continue;
+            }
+            $probes = [];
+            foreach ($network->machines as $source) {
+                if ($network->peer($source->id, $row['machineId'], $row['url']) === null) {
+                    continue;
+                }
+                $monitor = $monitors->get($source->uid.':'.$row['machineId'].':'.$row['url']);
+                $probes[] = [
+                    'id' => $source->id,
+                    'monitor' => $monitor ? WebsiteMonitors::summary($workspace, $monitor) : null,
+                    'code' => $monitor?->getAttribute('last_code'),
+                    'checked' => $monitor?->last_checked_at?->toIso8601String(),
+                ];
+            }
+            if ($probes !== []) {
+                $targets[] = [
+                    ...array_intersect_key($row, array_flip(['name', 'machineId', 'machineName', 'url', 'host', 'source', 'canMonitor', 'localCheck'])),
+                    'probes' => $probes,
+                ];
+            }
+        }
+
+        return Inertia::render('workspace/Tailscale', [
+            'workspace' => $workspace->toPageProps(),
+            'devices' => $network->devices(),
+            'sources' => array_values($sources),
+            'targets' => $targets,
+            'websiteMonitorSettings' => WebsiteMonitors::settings($workspace),
         ]);
     }
 

@@ -10,6 +10,7 @@ use App\Support\Machines\MachinePolicies;
 use App\Support\Monitors\MonitorRunner;
 use App\Support\Monitors\ProbeResult;
 use App\Support\ServiceWebsites\ServiceWebsites;
+use App\Support\ServiceWebsites\TailscaleNetwork;
 use App\Support\ServiceWebsites\WebsiteAddress;
 use App\Support\ServiceWebsites\WebsiteReport;
 use Illuminate\Database\Eloquent\Builder;
@@ -50,6 +51,20 @@ final class WebsiteReportController
         ), 403);
 
         // Validate only the signed body, never query string parameters.
+        if ($request->json()->has('nodes')) {
+            if (! MachinePolicies::for($machine)->discovery || ! $machine->workspace->isActive()) {
+                return response()->noContent();
+            }
+            TailscaleNetwork::receive($machine, $request->json()->all());
+            $tasks = (new TailscaleNetwork($machine->workspace))->tasks($machine);
+            if ($tasks === []) {
+                return response()->noContent();
+            }
+            $json = json_encode(array_values($tasks), JSON_THROW_ON_ERROR);
+            $signature = hash_hmac('sha256', "probes\n".hash('sha256', $body)."\n".$json, WebsiteReport::signingKey($machine));
+
+            return response($json, 200, ['Content-Type' => 'application/json', 'X-Website-Probes' => $signature, 'Cache-Control' => 'no-store']);
+        }
         if ($request->json()->has('checks')) {
             return $this->checks($machine, $request);
         }
@@ -121,6 +136,7 @@ final class WebsiteReportController
     private function monitors(Machine $machine): Builder
     {
         return Monitor::query()->where('workspace_id', $machine->workspace_id)
+            ->whereNull('probe_machine_uid')
             ->where('machine_id', $machine->id)->where('local_machine_uid', $machine->uid)
             ->where('type', 'http')->where('paused', false);
     }
@@ -130,6 +146,7 @@ final class WebsiteReportController
         $data = Validator::make($request->json()->all(), [
             'at' => ['required', 'integer'],
             'routes' => ['missing'],
+            'cross' => ['sometimes', 'boolean'],
             'checks' => ['required', 'array', 'list', 'max:256'],
             'checks.*' => ['array:id,url,status,ms'],
             'checks.*.id' => ['required', 'integer', 'distinct'],
@@ -141,13 +158,19 @@ final class WebsiteReportController
         if (! MachinePolicies::for($machine)->discovery) {
             return response()->noContent();
         }
-        $monitors = $this->monitors($machine)->get()->keyBy('id');
-        $directory = (new ServiceWebsites($machine))->directory();
+        if ($data['cross'] ?? false) {
+            $tasks = (new TailscaleNetwork($machine->workspace))->tasks($machine);
+            $monitors = Monitor::whereIn('id', array_keys($tasks))->get()->keyBy('id');
+        } else {
+            $monitors = $this->monitors($machine)->get()->keyBy('id');
+            $directory = (new ServiceWebsites($machine))->directory();
+        }
         $runner = app(MonitorRunner::class);
         foreach ($data['checks'] as $check) {
             $monitor = $monitors->get($check['id']);
             $address = WebsiteAddress::parse($check['url']);
-            if (! $monitor || ! $address || $monitor->url !== $address->url || ! ($directory[$address->url]['link']['localCheck'] ?? false)) {
+            if (! $monitor || ! $address || $monitor->url !== $address->url
+                || (isset($directory) && ! ($directory[$address->url]['link']['localCheck'] ?? false))) {
                 continue;
             }
             $status = isset($check['status']) ? (int) $check['status'] : null;

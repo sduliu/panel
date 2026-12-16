@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import ssl
 import struct
 import subprocess
@@ -374,6 +375,12 @@ def check_local(task):
         return None
     conn = client(target.hostname, target.port, timeout=min(5, deadline - start))
     try:
+        if "peer_ip" in route:
+            # Keep the original Host and TLS name, but connect only to the
+            # address from this collector's own Tailscale peer map.
+            conn.sock = socket.create_connection((route["peer_ip"], conn.port), conn.timeout)
+            if target.scheme == "https":
+                conn.sock = ssl.create_default_context().wrap_socket(conn.sock, server_hostname=target.hostname)
         # Check the exact published entry point. Redirects count as responses.
         conn.request("GET", target.path or "/", headers={"User-Agent": "ServerOS-Monitor/1.0"})
         status = conn.getresponse().status
@@ -397,6 +404,54 @@ def selected_checks(selection, routes):
         return [result for result in pool.map(check_local, tasks) if result is not None]
 
 
+def tailnet():
+    if not shutil.which("tailscale"):
+        return []
+    state = json.loads(run("tailscale", "status", "--json"))
+    if state.get("BackendState") != "Running":
+        return []
+    nodes = []
+    users = state.get("User") or {}
+    for peer in [state["Self"], *(state.get("Peer") or {}).values()]:
+        dns = (peer.get("DNSName") or "").lower().rstrip(".")
+        seen = peer.get("LastSeen") or ""
+        nodes.append({
+            "id": peer["ID"],
+            "name": peer.get("HostName") or dns.split(".")[0] or peer["ID"],
+            "dns": dns or None,
+            "owner": users.get(str(peer.get("UserID")), {}).get("LoginName"),
+            "os": peer.get("OS") or None,
+            "ips": peer.get("TailscaleIPs") or [],
+            "online": bool(peer.get("Online")),
+            "lastSeen": seen if seen and not seen.startswith("0001-") else None,
+            "subnets": (peer.get("PrimaryRoutes") or [])[:32],
+            "version": state["Version"].split("-")[0] if not nodes else None,
+        })
+    return nodes[:256]
+
+
+def peer_checks(probes, nodes):
+    peers = {node["id"]: node for node in nodes[1:]}
+    deadline = time.monotonic() + 24
+    tasks = []
+    for probe in probes:
+        peer = peers.get(probe["peer"])
+        url = urlsplit(probe["url"])
+        if not peer or url.scheme not in ("http", "https") or url.username or url.query or url.fragment:
+            continue
+        ips = [ip for ip in peer["ips"] if ipaddress.ip_address(ip) in ipaddress.ip_network("100.64.0.0/10")
+               or ipaddress.ip_address(ip) in ipaddress.ip_network("fd7a:115c:a1e0::/48")]
+        if url.hostname in ips:
+            address = url.hostname
+        elif ips and url.scheme == "https" and url.hostname == peer["dns"] and url.hostname.endswith(".ts.net"):
+            address = ips[0]
+        else:
+            continue
+        tasks.append((probe["id"], {"url": probe["url"], "peer_ip": address}, deadline))
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        return [result for result in pool.map(check_local, tasks) if result is not None]
+
+
 def post_report(payload, config):
     url = urlsplit(config["endpoint"])
     body = json.dumps({"at": int(time.time()), **payload}).encode()
@@ -413,6 +468,13 @@ def post_report(payload, config):
             "X-Website-Collector": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         })
         response = client.getresponse()
+        if "nodes" in payload and response.status == 200:
+            data = response.read(327681)
+            message = b"probes\n" + hashlib.sha256(body).hexdigest().encode() + b"\n" + data
+            expected = hmac.new(key, message, hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(expected, response.getheader("X-Website-Probes", "")):
+                raise ValueError("Invalid probe response")
+            return json.loads(data)
         if response.status == 200:
             install_release(response, key, body)
         elif response.status != 204:
@@ -428,6 +490,17 @@ def publish(routes, config):
         checks = selected_checks(selection, routes)
         if checks:
             post_report({"checks": checks}, config)
+    try:
+        nodes = tailnet()
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        print("Tailscale status unavailable", file=sys.stderr)
+        return
+    if nodes:
+        probes = post_report({"nodes": nodes}, config)
+        if probes:
+            checks = peer_checks(probes, nodes)
+            if checks:
+                post_report({"checks": checks, "cross": True}, config)
 
 
 if __name__ == "__main__":

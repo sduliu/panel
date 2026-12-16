@@ -143,7 +143,13 @@ const focusRing =
                         v-if="monitor?.local"
                         class="text-[13px]/5 text-(--ds-text-muted)"
                     >
-                        {{ $t('Checked on this machine every 5 minutes.') }}
+                        {{
+                            monitor.cross
+                                ? $t(
+                                      'Checked across Tailscale every 5 minutes.',
+                                  )
+                                : $t('Checked on this machine every 5 minutes.')
+                        }}
                     </DialogDescription>
                     <DialogDescription
                         v-else

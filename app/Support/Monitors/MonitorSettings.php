@@ -7,6 +7,7 @@ use App\Models\Workspace;
 use App\Support\Edition;
 use App\Support\Machines\MachinePolicies;
 use App\Support\ServiceWebsites\ServiceWebsites;
+use App\Support\ServiceWebsites\TailscaleNetwork;
 use App\Support\ServiceWebsites\WebsiteAddress;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
@@ -54,6 +55,7 @@ class MonitorSettings
             'machine_id' => ['nullable', 'integer', Rule::exists('machines', 'id')->where('workspace_id', $workspace->id)],
             'alerts' => ['required', 'boolean'],
             'local' => ['sometimes', 'boolean'],
+            'probe_id' => ['sometimes', 'integer', 'min:1'],
         ], [
             'url.url' => 'Enter a full address, starting with http:// or https://.',
             'host.regex' => 'Enter a hostname or an IP address.',
@@ -66,6 +68,10 @@ class MonitorSettings
         $http = $data['type'] === 'http';
         $local = $current?->isLocal() ?? (bool) ($data['local'] ?? false);
         $uid = null;
+        $probe = $current?->probe_machine_uid;
+        if (isset($data['probe_id']) && (! $local || $current !== null)) {
+            throw ValidationException::withMessages(['probe_id' => __('Select a different Tailscale machine.')]);
+        }
         if ($local) {
             $address = $http ? WebsiteAddress::parse((string) $data['url']) : null;
             if (! $address || $address->publicCandidate() || ! Edition::selfHosted()
@@ -86,6 +92,14 @@ class MonitorSettings
                     throw ValidationException::withMessages(['url' => __('Select a private address discovered on this machine.')]);
                 }
                 $uid = $machine->uid;
+                if (isset($data['probe_id'])) {
+                    $network = new TailscaleNetwork($workspace);
+                    $source = (int) $data['probe_id'];
+                    if (! $network->peer($source, $machine->id, $address->url)) {
+                        throw ValidationException::withMessages(['probe_id' => __('Select a different Tailscale machine.')]);
+                    }
+                    $probe = $network->machines[$source]->uid;
+                }
             }
         }
         $host = $http ? (string) parse_url((string) $data['url'], PHP_URL_HOST) : (string) $data['host'];
@@ -107,6 +121,7 @@ class MonitorSettings
             'keyword' => $http && isset($data['keyword']) && trim($data['keyword']) !== '' ? trim($data['keyword']) : null,
             'machine_id' => $data['machine_id'] ?? null,
             'local_machine_uid' => $uid,
+            'probe_machine_uid' => $probe,
             'alerts' => (bool) $data['alerts'],
         ];
     }

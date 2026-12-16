@@ -188,7 +188,7 @@ class MonitorController extends Controller
             // Serialize the quota check and website shortcuts across simultaneous clicks.
             Workspace::query()->whereKey($workspace->id)->lockForUpdate()->firstOrFail(['id']);
             if ($json && $data['type'] === 'http' && ($address = WebsiteAddress::parse($data['url'])) !== null) {
-                $existing = (new WebsiteMonitors($workspace))->find($address->url, $data['machine_id']);
+                $existing = (new WebsiteMonitors($workspace, $data['probe_machine_uid']))->find($address->url, $data['machine_id']);
                 if ($existing !== null) {
                     AuditContext::nothingChanged();
 
@@ -250,7 +250,7 @@ class MonitorController extends Controller
         $this->own($workspace, $monitor);
         Gate::authorize('manageMachines', $workspace);
 
-        abort_if($monitor->isLocal(), 422, __('Checked on this machine every 5 minutes.'));
+        abort_if($monitor->isLocal(), 422, __('Checked every 5 minutes.'));
         $runner->run(collect([$monitor->load('workspace')]));
 
         return back();
