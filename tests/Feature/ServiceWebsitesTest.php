@@ -5,6 +5,8 @@ use App\Models\Machine;
 use App\Models\Monitor;
 use App\Models\User;
 use App\Models\Workspace;
+use App\Support\Machines\MachinePolicies;
+use App\Support\ServiceWebsites\ServiceWebsites;
 use App\Support\ServiceWebsites\WebsiteReport;
 use App\Support\Traffic\ExistingSites;
 use Illuminate\Database\Events\QueryExecuted;
@@ -85,6 +87,51 @@ test('signed machine routes link to their containers, expire and respect manual 
     $send($routes, $now + 2)->assertNoContent();
     $this->travel(21)->minutes();
     expect(WebsiteReport::byContainer($machine))->toBeEmpty();
+});
+
+test('website reports identify local handlers, retain titles, and sign only a changed collector', function () {
+    config(['serveros.edition' => 'self-hosted']);
+    $machine = Machine::factory()->create([
+        'uid' => (string) Str::uuid(),
+        'inventory' => ['services' => [
+            ['key' => 'systemd:nginx-ui.service', 'name' => 'nginx-ui', 'manager' => 'systemd', 'ports' => [19090]],
+        ]],
+    ]);
+    $key = WebsiteReport::signingKey($machine);
+    $send = function (array $routes, string $version) use ($machine, $key) {
+        $body = ['at' => now()->timestamp, 'routes' => $routes];
+        $raw = json_encode($body, JSON_THROW_ON_ERROR);
+        $response = $this->postJson('/api/website-reports/'.$machine->uid, $body, [
+            'X-Website-Signature' => hash_hmac('sha256', $raw, $key),
+            'X-Website-Collector' => $version,
+        ]);
+        if ($response->status() === 200) {
+            $release = "collector\n".hash('sha256', $raw)."\n".WebsiteReport::collector();
+            $response->assertContent(WebsiteReport::collector())->assertHeader('X-Website-Release', hash_hmac('sha256', $release, $key));
+        }
+
+        return $response;
+    };
+    $current = hash('sha256', WebsiteReport::collector());
+    $ui = ['port' => 19090, 'via' => 'tailscale', 'url' => 'https://node.tail123.ts.net:8443'];
+    $studio = ['port' => 4567, 'via' => 'tailscale', 'url' => 'https://node.tail123.ts.net/studio'];
+    $send([[...$ui, 'container' => 'other']], $current)->assertUnprocessable();
+    $send([[...$ui, 'port' => 0]], $current)->assertUnprocessable();
+    $send([$ui, [...$studio, 'title' => 'Studio']], str_repeat('0', 64))->assertOk();
+    $this->travel(5)->minutes();
+    $send([$ui, $studio], $current)->assertNoContent();
+    $rows = (new ServiceWebsites($machine))->directory();
+    expect($rows)->toHaveCount(2)
+        ->and($rows[$ui['url']]['service']['name'])->toBe('nginx-ui')
+        ->and($rows[$studio['url']]['service'])->toBeNull()
+        ->and($rows[$studio['url']]['name'])->toBe('Studio')
+        ->and($rows[$studio['url']]['link']['canMonitor'])->toBeFalse();
+    MachinePolicies::for($machine)->update(['discovery' => false]);
+    $this->travel(5)->minutes();
+    $send([$ui], $current)->assertNoContent();
+    expect(WebsiteReport::byContainer($machine))->toBeEmpty();
+    $machine->forceFill(['disconnected_at' => now()])->save();
+    $send([$ui], $current)->assertForbidden();
 });
 
 test('website discovery merges aliases with manual links without persisting discovered names', function () {

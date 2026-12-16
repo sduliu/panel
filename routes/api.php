@@ -26,6 +26,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
 Route::post('daemon/enrol', DaemonEnrolController::class)->middleware('throttle:20,1');
+Route::post('website-reports/setup', [WebsiteReportController::class, 'setup'])->middleware('throttle:20,1');
 Route::post('website-reports/{uid}', WebsiteReportController::class)->whereUuid('uid')->middleware('throttle:60,1');
 Route::get('daemon/releases/latest', [DaemonReleaseController::class, 'latest'])->middleware('throttle:60,1');
 Route::post('daemon/releases', [DaemonReleaseController::class, 'store'])->middleware('throttle:20,1');

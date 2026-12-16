@@ -16,7 +16,6 @@ use App\Support\ServiceWebsites\WebsiteMonitors;
 use App\Support\Traffic\ExistingSites;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
@@ -102,6 +101,8 @@ final class WebsitesController
         $rows = [];
         $icons = [];
         $keys = [];
+        $publicIcons = [];
+        $localBackends = [];
         $panel = WebsiteAddress::parse((string) config('app.url'));
         foreach ($machines as $machine) {
             foreach ((new ServiceWebsites($machine))->directory() as $target => $row) {
@@ -133,11 +134,14 @@ final class WebsitesController
                         default => $name,
                     };
                 }
-                if ($icon === null && $link['canMonitor'] && parse_url($target, PHP_URL_PORT) === null) {
-                    $origin = parse_url($target, PHP_URL_SCHEME).'://'.$link['host'];
-                    $job = new RefreshWebsiteIcon($origin);
+                if ($icon === null && ($job = RefreshWebsiteIcon::forLink($link)) !== null) {
                     $keys[count($rows)] = $job->uniqueId();
                     $icons[$job->uniqueId()] = $job;
+                    if ($backend && ExistingSites::containerOf($service) !== null) {
+                        $publicIcons[$machine->id][$key][] = $job->uniqueId();
+                    }
+                } elseif ($backend && $icon === null && ! $link['canMonitor'] && isset($link['via'])) {
+                    $localBackends[count($rows)] = [$machine->id, $key];
                 }
                 $rows[] = [
                     ...$monitors->forLinks([$row['link']], $machine->id)[0],
@@ -157,12 +161,14 @@ final class WebsitesController
             }
         }
 
-        $cached = Cache::many(array_keys($icons));
+        $cached = RefreshWebsiteIcon::refreshDue($icons);
         $async = config('queue.default') !== 'sync';
-        $now = now()->timestamp;
-        foreach ($icons as $key => $job) {
-            if ($async && ($cached[$key]['refresh'] ?? 0) <= $now) {
-                dispatch($job);
+        foreach ($localBackends as $index => [$machineId, $serviceKey]) {
+            foreach ($publicIcons[$machineId][$serviceKey] ?? [] as $key) {
+                if (isset($cached[$key]['url'])) {
+                    $rows[$index]['iconUrl'] = $cached[$key]['url'];
+                    break;
+                }
             }
         }
         foreach ($keys as $index => $key) {

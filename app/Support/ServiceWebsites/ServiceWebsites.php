@@ -10,15 +10,16 @@ use App\Support\Traffic\ExistingSites;
 
 /**
  * @phpstan-import-type Site from ExistingSites
+ * @phpstan-import-type Route from WebsiteReport
  *
- * @phpstan-type Website array{url: string, host: string, source: 'manual'|'discovered', canMonitor: bool, via?: string, iconUrl?: string|null}
+ * @phpstan-type Website array{url: string, host: string, source: 'manual'|'discovered', canMonitor: bool, via?: string, iconUrl?: string|null, title?: string|null}
  */
 final class ServiceWebsites
 {
     /** @var list<Site> */
     private readonly array $sites;
 
-    /** @var array<string, list<array{container: string, url: string, via: string, iconUrl?: string|null}>> */
+    /** @var array<string, list<Route>> */
     private readonly array $routes;
 
     public function __construct(private readonly Machine $machine)
@@ -42,19 +43,27 @@ final class ServiceWebsites
                 $links[WebsiteAddress::target($address->url)] ??= self::link($address, 'manual');
             }
         }
-        // Docker reports its containers' published ports. nginx-ui manages configs.
-        // Neither owns every site that those ports or configs describe.
         $name = strtolower((string) ($service['name'] ?? ''));
-        if (ExistingSites::containerOf($service) === null && in_array($name, ['docker', 'dockerd', 'docker.service', 'docker.socket', 'nginx-ui', 'nginx-ui.service'], true)) {
+        $container = ExistingSites::containerOf($service);
+        if ($container === null && in_array($name, ['docker', 'dockerd', 'docker.service', 'docker.socket'], true)) {
             return array_values($links);
         }
-        $container = ExistingSites::containerOf($service);
-        foreach ($this->routes[$container ?? ''] ?? [] as $route) {
+        $routes = $this->routes[$container ?? ''] ?? [];
+        if ($container === null) {
+            foreach ($service['ports'] ?? [] as $port) {
+                array_push($routes, ...($this->routes['port:'.$port] ?? []));
+            }
+        }
+        foreach ($routes as $route) {
             $address = WebsiteAddress::parse($route['url']);
             if ($address !== null) {
-                $links[$address->url] ??= [...self::link($address, 'discovered'), 'via' => $route['via']];
+                $links[$address->url] ??= self::reported($address, $route);
                 $links[$address->url]['iconUrl'] = $route['iconUrl'] ?? null;
             }
+        }
+        // nginx-ui may have its own Serve route, but it only manages the other configs.
+        if ($container === null && in_array($name, ['nginx-ui', 'nginx-ui.service'], true)) {
+            return array_values($links);
         }
         $matches = ExistingSites::forService($this->machine, $service, $this->sites);
         $sites = $matches['sites'];
@@ -108,6 +117,9 @@ final class ServiceWebsites
             foreach ($this->links($service) as $link) {
                 $target = WebsiteAddress::target($link['url']);
                 $name = ServiceLabels::display($this->machine, $service);
+                if (isset($link['title']) && ! isset($service['label'])) {
+                    $name = $link['title'];
+                }
                 $rank = isset($link['via']) ? 4 : 0;
                 if ($link['source'] === 'manual') {
                     $rank = 5;
@@ -134,6 +146,18 @@ final class ServiceWebsites
                 }
             }
         }
+        // A Serve proxy can also front a process absent from the service inventory.
+        foreach ($this->routes as $routes) {
+            foreach ($routes as $route) {
+                if (isset($route['port']) && ($address = WebsiteAddress::parse($route['url'])) !== null) {
+                    $rows[$address->url] ??= [
+                        'service' => null, 'rank' => 0,
+                        'name' => $route['title'] ?? (trim((string) parse_url($address->url, PHP_URL_PATH), '/') ?: $address->host.':'.$route['port']),
+                        'link' => self::reported($address, $route),
+                    ];
+                }
+            }
+        }
         foreach ($this->machine->website_directory ?? [] as $entry) {
             $address = WebsiteAddress::parse($entry['url']);
             if ($entry['standalone'] && $address !== null) {
@@ -148,6 +172,18 @@ final class ServiceWebsites
         }
 
         return $rows;
+    }
+
+    /**
+     * @param  Route  $route
+     * @return Website
+     */
+    private static function reported(WebsiteAddress $address, array $route): array
+    {
+        return [
+            ...self::link($address, 'discovered'),
+            'via' => $route['via'], 'title' => $route['title'] ?? null, 'iconUrl' => $route['iconUrl'] ?? null,
+        ];
     }
 
     /**

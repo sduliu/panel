@@ -67,6 +67,30 @@ test('signed local icons survive a failed refresh and the panel uses its own fav
     Http::assertNothingSent();
 });
 
+test('a report queues public icons before the first visit and supplies a fallback for the same container', function () {
+    config(['serveros.edition' => 'self-hosted', 'queue.default' => 'database']);
+    Queue::fake();
+    $workspace = Workspace::factory()->create();
+    $machine = Machine::factory()->for($workspace)->create([
+        'uid' => (string) Str::uuid(),
+        'inventory' => ['services' => [['name' => 'web', 'key' => 'docker:123abc', 'manager' => 'compose']]],
+    ]);
+    $origin = 'https://public.example.org';
+    $body = ['at' => now()->timestamp, 'routes' => [
+        ['container' => 'web', 'url' => 'https://node.tail123.ts.net:8443', 'via' => 'tailscale'],
+        ['container' => 'web', 'url' => $origin, 'via' => 'cloudflare'],
+    ]];
+    $this->postJson('/api/website-reports/'.$machine->uid, $body, [
+        'X-Website-Signature' => hash_hmac('sha256', json_encode($body, JSON_THROW_ON_ERROR), WebsiteReport::signingKey($machine)),
+    ])->assertNoContent();
+    Queue::assertPushed(RefreshWebsiteIcon::class, 1);
+    Queue::assertPushed(RefreshWebsiteIcon::class, fn ($job) => $job->origin === $origin);
+    $icon = WebsiteIconImage::encode($this->svg);
+    Cache::put((new RefreshWebsiteIcon($origin))->uniqueId(), ['url' => $icon, 'refresh' => now()->addDay()->timestamp]);
+    $this->actingAs($workspace->owner)->get($workspace->url('/websites'))->assertInertia(fn (Assert $page) => $page
+        ->where('websites.0.iconUrl', $icon)->where('websites.1.iconUrl', $icon));
+});
+
 test('the directory queues one refresh per origin and delivers cached icons in the page', function () {
     config(['queue.default' => 'database']);
     Queue::fake();
@@ -134,7 +158,8 @@ test('private redirects, oversized files and active content are rejected and mis
     $job->handle(app(WebsiteIconFetcher::class));
     Http::assertSentCount(2);
     expect(Cache::get($job->uniqueId())['url'])->toBeNull();
-    foreach (['<svg onload="go()"/>', '<svg><script/></svg>', '<svg><use href="https://example.com"/></svg>', '<html/>'] as $bad) {
+    expect(WebsiteIconImage::encode('<svg><text x="0" y="10">A</text></svg>'))->toStartWith('data:image/svg+xml;base64,');
+    foreach (['<svg onload="go()"/>', '<svg><text onclick="go()">A</text></svg>', '<svg><script/></svg>', '<svg><use href="https://example.com"/></svg>', '<html/>'] as $bad) {
         expect(WebsiteIconImage::encode($bad))->toBeNull();
     }
 });

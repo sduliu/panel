@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Support\ServiceWebsites\WebsiteAddress;
 use App\Support\ServiceWebsites\WebsiteIconFetcher;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -23,6 +24,36 @@ final class RefreshWebsiteIcon implements ShouldBeUnique, ShouldQueue
     public function uniqueId(): string
     {
         return 'website-icon:'.hash('sha256', $this->origin);
+    }
+
+    /** @param array{url: string, host: string, canMonitor: bool} $link */
+    public static function forLink(array $link): ?self
+    {
+        if (! $link['canMonitor'] || parse_url($link['url'], PHP_URL_PORT) !== null
+            || $link['url'] === WebsiteAddress::parse((string) config('app.url'))?->url) {
+            return null;
+        }
+
+        return new self(parse_url($link['url'], PHP_URL_SCHEME).'://'.$link['host']);
+    }
+
+    /**
+     * @param  array<string, self>  $jobs
+     * @return array<string, array{url: ?string, refresh: int}|null>
+     */
+    public static function refreshDue(array $jobs): array
+    {
+        $cached = Cache::many(array_keys($jobs));
+        if (config('queue.default') !== 'sync') {
+            $now = now()->timestamp;
+            foreach ($jobs as $key => $job) {
+                if (($cached[$key]['refresh'] ?? 0) <= $now) {
+                    dispatch($job);
+                }
+            }
+        }
+
+        return $cached;
     }
 
     public function handle(WebsiteIconFetcher $fetcher): void

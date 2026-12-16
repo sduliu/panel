@@ -9,15 +9,15 @@
 #   2. downloads the serverosd binary for this machine and verifies its
 #      checksum and, when this panel has a release key, its signature
 #   3. installs it to /usr/local/bin/serverosd
-#   4. runs `serverosd enrol`, which does the rest and prints each step
+#   4. runs `serverosd enrol` and sets up website discovery on self-hosted panels
 #
 # On a panel with its own certificate (like on a home network), the command
 # from the panel adds --panel-ca-sha256: the panel's CA has to match it, and
 # is then the only one trusted for the panel, here and by the daemon.
 #
-# It does not touch any service, package, firewall rule, or file outside
-# /usr/local/bin, /etc/serveros, /var/lib/serveros, /var/log/serveros and
-# the serverosd systemd unit. Remove everything with `serverosd uninstall`.
+# Website discovery uses Python 3 and serveros-websites.timer. It stops
+# reporting when the daemon configuration is removed. To disable it:
+#   systemctl disable --now serveros-websites.timer
 #
 # What the daemon can and can't do, and what leaves your server:
 # https://github.com/serveroshq/daemon
@@ -172,4 +172,12 @@ install -m 0755 "$TMP/$ASSET" "$BIN"
 say "installed $BIN"
 echo
 
-exec "$BIN" enrol --token="$TOKEN" --panel="$PANEL" ${PANEL_CA:+--panel-ca="$PANEL_CA"}
+# __SERVEROS_WEBSITE_INSTALLER__
+enrol=( "$BIN" enrol --token="$TOKEN" --panel="$PANEL" ${PANEL_CA:+--panel-ca="$PANEL_CA"} )
+if ! declare -F install_websites >/dev/null || [[ "$PANEL" != https://* ]]; then
+  exec "${enrol[@]}"
+fi
+"${enrol[@]}" </dev/null
+say "Setting up automatic website discovery"
+trap 'say "Website discovery setup failed. The daemon is enrolled." >&2' ERR
+( install_websites )

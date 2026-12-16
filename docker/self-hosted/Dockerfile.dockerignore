@@ -23,7 +23,8 @@ storage
 tests
 # Internal notes and tooling the panel never reads.
 docs
-scripts
+scripts/*
+!scripts/discover-websites.py
 skills-lock.json
 database/database.sqlite
 docker/dev

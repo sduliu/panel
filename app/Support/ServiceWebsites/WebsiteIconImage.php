@@ -38,7 +38,7 @@ final class WebsiteIconImage
         return 'data:image/png;base64,'.base64_encode((string) ob_get_clean());
     }
 
-    // Only static vector shapes, with references limited to local gradients and masks.
+    // Only static shapes and text, with references limited to local gradients and masks.
     private static function svg(string $bytes): ?string
     {
         if (strlen($bytes) > 32768 || preg_match('/<!DOCTYPE|<!ENTITY|\x00/i', $bytes)) {
@@ -48,7 +48,7 @@ final class WebsiteIconImage
         if (! @$doc->loadXML($bytes, LIBXML_NONET) || $doc->documentElement?->tagName !== 'svg') {
             return null;
         }
-        $allowed = ['svg', 'g', 'title', 'desc', 'defs', 'path', 'rect', 'line', 'circle', 'ellipse', 'polygon', 'polyline',
+        $allowed = ['svg', 'g', 'title', 'desc', 'defs', 'text', 'path', 'rect', 'line', 'circle', 'ellipse', 'polygon', 'polyline',
             'linearGradient', 'radialGradient', 'stop', 'clipPath', 'mask', 'filter', 'feDropShadow', 'use', 'symbol'];
         foreach ($doc->getElementsByTagName('*') as $node) {
             if (! in_array($node->tagName, $allowed, true)) {

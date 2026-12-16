@@ -25,6 +25,11 @@ if (count($translations) < 7000) {
     throw new RuntimeException('Chinese translation file is incomplete');
 }
 require '/app/vendor/autoload.php';
+foreach (['resources/daemon/websites.sh', 'scripts/discover-websites.py'] as $file) {
+    if (!is_file('/app/'.$file) || !filesize('/app/'.$file)) {
+        throw new RuntimeException('Website discovery installer is incomplete: '.$file);
+    }
+}
 if (Composer\InstalledVersions::isInstalled('serveroshq/panel-ee')) {
     throw new RuntimeException('This build must contain community code only');
 }

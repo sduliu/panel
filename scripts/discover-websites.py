@@ -9,11 +9,15 @@ import hmac
 import http.client
 import ipaddress
 import json
+import os
 import re
 import shutil
+import ssl
+import struct
 import subprocess
 import sys
 import time
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote_to_bytes, urljoin, urlsplit
@@ -41,11 +45,21 @@ class IconLinks(HTMLParser):
 
 
 def icon_bytes(data):
-    # A single large ICO frame can be a PNG, which the panel can resize directly.
-    if data.startswith(b"\0\0\1\0\1\0") and len(data) > 32768:
-        offset = int.from_bytes(data[18:22], "little")
-        if data[offset:].startswith(b"\x89PNG\r\n\x1a\n"):
-            data = data[offset:]
+    if data.startswith(b"\0\0\1\0") and len(data) > 32768:
+        # Keep one complete frame near the rendered size, including its ICO directory.
+        count = int.from_bytes(data[4:6], "little")
+        entries = [data[i:i+16] for i in range(6, 6 + min(count, 64) * 16, 16)]
+        for entry in sorted(entries, key=lambda e: abs((e[0] or 256) - 48)):
+            size, offset = struct.unpack("<II", entry[8:])
+            if not size or offset < 6 + count * 16 or offset + size > len(data):
+                continue
+            frame = data[offset:offset + size]
+            if frame.startswith(b"\x89PNG\r\n\x1a\n") and size <= MAX_ICON:
+                data = frame
+                break
+            if size + 22 <= 32768:
+                data = b"\0\0\1\0\1\0" + entry[:12] + struct.pack("<I", 22) + frame
+                break
     if not data or len(data) > MAX_ICON:
         return None
     if data.startswith(b"\0\0\1\0") and len(data) > 32768:
@@ -56,7 +70,7 @@ def icon_bytes(data):
     return None
 
 
-def local_icon(url, api, deadline):
+def local_icon(url, api, deadline, route=None):
     origin = urlsplit(url)
 
     def read(path, limit):
@@ -80,8 +94,18 @@ def local_icon(url, api, deadline):
             return target.path + ("?" + target.query if target.query else "")
         return None
 
-    icon = icon_bytes(read("/favicon.ico", MAX_ICON + 1)[0])
-    if icon:
+    def read_icon(path):
+        for _ in range(3):
+            data, location = read(path, 262144)
+            if not location:
+                return icon_bytes(data)
+            path = same_origin(urljoin(url, path), location)
+            if not path:
+                break
+        return None
+
+    icon = read_icon("/favicon.ico") if origin.path in ("", "/") else None
+    if icon and (route is None or "port" not in route):
         return icon
     path = "/management.html" if api else origin.path or "/"
     for _ in range(3):
@@ -90,19 +114,30 @@ def local_icon(url, api, deadline):
             break
         path = same_origin(urljoin(url, path), location)
         if not path:
-            return None
+            return icon
+    html = page.decode("utf-8", errors="replace")
+    if route is not None and "port" in route:
+        title = re.search(r"<title>\s*([^<]{1,200})</title>", html, re.I)
+        if title and title[1].strip():
+            route["title"] = " ".join(unescape(title[1]).split())[:80]
+        if icon:
+            return icon
     parser = IconLinks()
-    parser.feed(page.decode("utf-8", errors="replace"))
+    parser.feed(html)
     for href in parser.links[:4]:
         if href.startswith("data:image/"):
             meta, _, value = href.partition(",")
             raw = base64.b64decode(value, validate=True) if meta.endswith(";base64") else unquote_to_bytes(value)
+            icon = icon_bytes(raw)
         else:
             src = same_origin(urljoin(url, path), href)
-            if not src or src == "/favicon.ico":
+            if not src or (src == "/favicon.ico" and origin.path in ("", "/")):
                 continue
-            raw, _ = read(src, MAX_ICON + 1)
-        icon = icon_bytes(raw)
+            icon = read_icon(src)
+            if not icon and path != "/" and not path.endswith("/") and not href.startswith("/"):
+                nested = same_origin(urljoin(url, path + "/"), href)
+                if nested and nested != src:
+                    icon = read_icon(nested)
         if icon:
             return icon
     return None
@@ -125,7 +160,7 @@ def attach_icons(routes, apps):
         if time.monotonic() >= deadline:
             break
         try:
-            icon = local_icon(route["url"], route["container"] in api, deadline)
+            icon = local_icon(route["url"], route.get("container") in api, deadline, route)
         except (OSError, http.client.HTTPException, ValueError, AssertionError):
             continue
         if icon and len(icon) + 16 <= budget:
@@ -138,6 +173,8 @@ def run(*args):
 
 
 def containers():
+    if not shutil.which("docker"):
+        return []
     ids = run("docker", "ps", "-q").split()
     if not ids:
         return []
@@ -179,25 +216,54 @@ def tunnel_routes(networks, apps):
             yield matches.pop(), "https://" + host, "cloudflare"
 
 
-def serve_routes(bindings):
+def local_addresses():
+    # Prefer the tailnet address for wildcard Docker bindings, then the primary LAN address.
+    if not shutil.which("ip"):
+        return {}
+    try:
+        devices = json.loads(run("ip", "-j", "-4", "address", "show", "up"))
+        defaults = json.loads(run("ip", "-j", "-4", "route", "show", "default"))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    addresses = {}
+    for device in devices:
+        for entry in device.get("addr_info", []):
+            if entry.get("scope") == "global":
+                addresses.setdefault(device["ifname"], entry["local"])
+    preferred = ["tailscale0"] + [route.get("dev") for route in defaults]
+    return {name: addresses[name] for name in preferred if name in addresses}
+
+
+def serve_routes(bindings, addresses):
     if not shutil.which("tailscale"):
         return
     config = json.loads(run("tailscale", "serve", "status", "--json"))
     for authority, site in (config.get("Web") or {}).items():
+        if (config.get("AllowFunnel") or {}).get(authority):
+            continue
+        targets = []
         for path, handler in site["Handlers"].items():
             target = urlsplit(handler.get("Proxy", ""))
-            if target.scheme not in ("http", "https"):
+            if target.scheme not in ("http", "https") or any(c in path for c in "?#"):
                 continue
             address = "127.0.0.1" if target.hostname == "localhost" else target.hostname
             port = target.port or (443 if target.scheme == "https" else 80)
+            targets.append((address, port, path, target.path in ("", "/")))
+        # Several paths on one authority may just serve assets for the same app.
+        roots = {(address, port) for address, port, _, root in targets if root}
+        for address, port, path, root in targets:
+            if not root and (address, port) in roots:
+                continue
             name = bindings.get((address, port))
-            if address == "127.0.0.1":
-                name = name or bindings.get(("0.0.0.0", port))
-            if name and not (config.get("AllowFunnel") or {}).get(authority):
-                yield name, "https://" + authority + path, "tailscale"
+            if address in ("127.0.0.1", "::1") or address in addresses.values():
+                name = name or bindings.get(("::" if address == "::1" else "0.0.0.0", port))
+            elif not name:
+                continue
+            yield name or port, "https://" + authority + path, "tailscale"
 
 
 def discover(apps):
+    addresses = local_addresses()
     bindings = {}
     proxied = []
     direct = []
@@ -205,7 +271,10 @@ def discover(apps):
         name = app["name"]
         image = app["image"].split("@")[0].split("/")[-1].split(":")[0]
         if image == "cloudflared":
-            proxied.extend(tunnel_routes(app["networks"], apps))
+            try:
+                proxied.extend(tunnel_routes(app["networks"], apps))
+            except (OSError, http.client.HTTPException, ValueError, KeyError, RuntimeError):
+                print("Cloudflare Tunnel configuration unavailable", file=sys.stderr)
         for target, published in (app["ports"] or {}).items():
             if not target.endswith("/tcp"):
                 continue
@@ -213,6 +282,8 @@ def discover(apps):
                 address = binding["HostIp"]
                 port = int(binding["HostPort"])
                 bindings[address, port] = name
+                if address == "0.0.0.0" and addresses:
+                    address = next(iter(addresses.values()))
                 ip = ipaddress.ip_address(address)
                 if ip.is_loopback or ip.is_unspecified or ip.is_link_local:
                     continue
@@ -222,38 +293,86 @@ def discover(apps):
                     host = f"[{address}]" if ip.version == 6 else address
                     direct.append((name, f"{scheme}://{host}:{port}", "docker"))
 
-    proxied.extend(serve_routes(bindings))
+    try:
+        proxied.extend(serve_routes(bindings, addresses))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        print("Tailscale Serve configuration unavailable", file=sys.stderr)
     covered = {name for name, _, _ in proxied}
     routes = proxied + [entry for entry in direct if entry[0] not in covered]
-    return [{"container": name.lstrip("/"), "url": url, "via": via} for name, url, via in routes]
+    result = []
+    for backend, url, via in routes:
+        route = {"url": url, "via": via}
+        if isinstance(backend, int):
+            route["port"] = backend
+        else:
+            route["container"] = backend.lstrip("/")
+        result.append(route)
+    return result
+
+
+def install_release(response, key, body):
+    # Accept only the bundled collector signed for this particular report.
+    source = response.read(131073)
+    message = b"collector\n" + hashlib.sha256(body).hexdigest().encode() + b"\n" + source
+    expected = hmac.new(key, message, hashlib.sha256).hexdigest()
+    if not source or len(source) > 131072 or not hmac.compare_digest(expected, response.getheader("X-Website-Release", "")):
+        raise ValueError("Invalid collector release")
+    current = Path(__file__)
+    pending = current.with_suffix(".new")
+    try:
+        pending.write_bytes(source)
+        subprocess.run([sys.executable, "-I", str(pending), sys.argv[1], "--check"], check=True, timeout=10)
+        os.replace(pending, current)
+    finally:
+        if pending.exists():
+            pending.unlink()
+
+
+def load_config(path):
+    config = json.loads(Path(path).read_text())
+    url = urlsplit(config["endpoint"])
+    daemon = Path("/etc/serveros/daemon.toml").read_text()
+    machine = re.search(r"""(?m)^\s*id\s*=\s*["']([0-9a-f-]{36})["']""", daemon)
+    if not machine or not url.path.endswith("/api/website-reports/" + machine[1]):
+        raise ValueError("Website configuration belongs to a different enrolment")
+    if url.scheme != "https" or not url.hostname or not re.fullmatch("[a-f0-9]{64}", config["key"]):
+        raise ValueError("Invalid website report configuration")
+    return config
 
 
 def publish(routes, config):
     url = urlsplit(config["endpoint"])
-    if url.scheme != "https" or not url.hostname:
-        raise ValueError("HTTPS report endpoint required")
     body = json.dumps({"at": int(time.time()), "routes": routes}).encode()
-    signature = hmac.new(config["key"].encode(), body, hashlib.sha256).hexdigest()
-    client = http.client.HTTPSConnection(url.hostname, url.port, timeout=10)
+    key = config["key"].encode()
+    signature = hmac.new(key, body, hashlib.sha256).hexdigest()
+    ca = Path("/etc/serveros/websites-ca.crt")
+    context = ssl.create_default_context(cafile=str(ca) if ca.is_file() else None)
+    client = http.client.HTTPSConnection(url.hostname, url.port, timeout=10, context=context)
     try:
         client.request("POST", url.path, body, {
             "Content-Type": "application/json", "Accept": "application/json",
             "X-Website-Signature": signature,
+            "X-Website-Collector": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         })
-        status = client.getresponse().status
-        if status != 204:
-            raise RuntimeError(f"Website report rejected ({status})")
+        response = client.getresponse()
+        if response.status == 200:
+            install_release(response, key, body)
+        elif response.status != 204:
+            raise RuntimeError(f"Website report rejected ({response.status})")
     finally:
         client.close()
 
 
 if __name__ == "__main__":
+    config = load_config(sys.argv[1]) if len(sys.argv) > 1 else None
+    if sys.argv[2:] == ["--check"]:
+        sys.exit(0)
     apps = containers()
     routes = discover(apps)
     attach_icons(routes, apps)
-    if len(sys.argv) == 1:
+    if config is None:
         for route in routes:
             route["icon_bytes"] = len(base64.b64decode(route.pop("icon", "")))
         print(json.dumps(routes, indent=2))
     else:
-        publish(routes, json.loads(Path(sys.argv[1]).read_text()))
+        publish(routes, config)

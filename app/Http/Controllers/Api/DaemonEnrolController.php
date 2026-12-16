@@ -11,9 +11,11 @@ use App\Models\Tag;
 use App\Models\Workspace;
 use App\Support\DaemonCertificateAuthority;
 use App\Support\DaemonFacts;
+use App\Support\Edition;
 use App\Support\Integrations\Servers\CloudServers;
 use App\Support\Machines\MachineMetadata;
 use App\Support\Machines\MachinePolicies;
+use App\Support\ServiceWebsites\WebsiteReport;
 use App\Support\TeamPush;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -148,6 +150,10 @@ class DaemonEnrolController extends Controller
                     Activity::system($workspace, 'machine.connect', $name, $machine);
                 }
                 TeamPush::send('Machine connected', "A machine connected on {$machine->provider}", TeamPush::admin('admin.machines'), 'computer');
+            }
+
+            if (Edition::selfHosted() && $enrolment->hosted_by === null) {
+                WebsiteReport::offer($machine, $data['token']);
             }
 
             return response()->json([

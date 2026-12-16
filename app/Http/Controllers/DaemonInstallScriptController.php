@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Support\Edition;
+use App\Support\ServiceWebsites\WebsiteReport;
 use Illuminate\Http\Response;
 
 class DaemonInstallScriptController extends Controller
@@ -9,8 +11,13 @@ class DaemonInstallScriptController extends Controller
     public function __invoke(): Response
     {
         $script = (string) file_get_contents((string) (config('daemon.install_script') ?: resource_path('daemon/install.sh')));
+        $websites = '';
+        if (Edition::selfHosted() && ! config('daemon.install_script')) {
+            $websites = str_replace('__WEBSITE_COLLECTOR__', rtrim(WebsiteReport::collector()), (string) file_get_contents(resource_path('daemon/websites.sh')));
+        }
 
         return response(strtr($script, [
+            '# __SERVEROS_WEBSITE_INSTALLER__' => $websites,
             '__SERVEROS_INSTALL_URL__' => self::safe(config('daemon.install_url')),
             '__SERVEROS_PANEL_URL__' => self::safe(config('daemon.panel_url')),
             '__SERVEROS_RELEASES_URL__' => self::safe(config('daemon.releases_url')),
