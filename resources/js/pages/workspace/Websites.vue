@@ -4,6 +4,7 @@ import { Plus, Pencil } from '@lucide/vue';
 import { trans } from 'laravel-vue-i18n';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import DashButton from '@/components/dash/DashButton.vue';
+import StatusBadge from '@/components/dash/StatusBadge.vue';
 import { answerError } from '@/components/integrations/cloudflare';
 import DashTable from '@/components/dash/DashTable.vue';
 import DashTd from '@/components/dash/DashTd.vue';
@@ -19,6 +20,7 @@ import WebsiteDomains from '@/components/websites/WebsiteDomains.vue';
 import WebsiteIcon from '@/components/websites/WebsiteIcon.vue';
 import {
     addWebsiteMonitor,
+    canAddMonitor,
     groupWebsites,
     websiteKey as keyOf,
 } from '@/components/websites/websites';
@@ -118,18 +120,44 @@ const progress = ref('');
 const failures = ref<string[]>([]);
 const skipped = ref(0);
 const activeGroup = ref<string | null>(null);
+const statuses: MonitorStatus[] = ['down', 'up', 'pending', 'paused'];
+const tones = {
+    up: 'live',
+    down: 'down',
+    paused: 'stopped',
+    pending: 'deploying',
+} as const;
 const visibleRows = computed(() =>
-    Array.from(groupWebsites(rows.value), ([key, group]) => ({
-        key,
-        group,
-        row: group[0],
-        monitored: group.filter((row) => row.monitor).length,
-        down: group.filter((row) => row.monitor?.status === 'down').length,
-    })),
+    Array.from(groupWebsites(rows.value), ([key, group]) => {
+        const candidates = group.filter(canAddMonitor).map(keyOf);
+        const picked = candidates.filter((id) =>
+            selected.value.includes(id),
+        ).length;
+        const counts = statuses
+            .map((state) => ({
+                state,
+                count: group.filter((item) => item.monitor?.status === state)
+                    .length,
+            }))
+            .filter(({ count }) => count > 0);
+        return {
+            key,
+            group,
+            row: group[0],
+            candidates,
+            picked,
+            counts,
+            monitored: group.filter((item) => item.monitor).length,
+            publicCount: group.filter((item) => item.canMonitor).length,
+        };
+    }),
 );
-const eligible = computed(() =>
-    rows.value.filter((row) => row.canMonitor && !row.monitor),
-);
+const eligible = computed(() => rows.value.filter(canAddMonitor));
+function toggleGroup(candidates: string[], checked: boolean) {
+    selected.value = checked
+        ? [...new Set([...selected.value, ...candidates])]
+        : selected.value.filter((id) => !candidates.includes(id));
+}
 const chosen = computed(() =>
     eligible.value.filter((row) => selected.value.includes(keyOf(row))),
 );
@@ -325,11 +353,22 @@ async function monitorSelected() {
                 <DashTh>{{ $t('Machine') }}</DashTh>
                 <DashTh>{{ $t('Website') }}</DashTh>
                 <DashTh>{{ $t('Source') }}</DashTh>
-                <DashTh>{{ $t('Monitor') }}</DashTh>
-                <DashTh v-if="canManage" :width="66">{{ $t('Edit') }}</DashTh>
+                <DashTh>{{ $t('Monitor status') }}</DashTh>
+                <DashTh v-if="canManage" :width="156">{{
+                    $t('Actions')
+                }}</DashTh>
             </template>
             <DashTr
-                v-for="{ key, group, row, monitored, down } in visibleRows"
+                v-for="{
+                    key,
+                    group,
+                    row,
+                    monitored,
+                    counts,
+                    publicCount,
+                    candidates,
+                    picked,
+                } in visibleRows"
                 :key="key"
                 :selected="group.some((item) => selected.includes(keyOf(item)))"
             >
@@ -339,14 +378,24 @@ async function monitorSelected() {
                             type="checkbox"
                             class="size-4"
                             :aria-label="$t('Select :name', { name: row.url })"
-                            v-model="selected"
-                            :value="keyOf(row)"
-                            :disabled="
-                                running || !!row.monitor || !row.canMonitor
+                            :checked="
+                                picked > 0 && picked === candidates.length
+                            "
+                            :indeterminate="
+                                picked > 0 && picked < candidates.length
+                            "
+                            :disabled="running || !candidates.length"
+                            @change="
+                                toggleGroup(
+                                    candidates,
+                                    picked !== candidates.length,
+                                )
                             "
                         />
                     </template>
-                    <WebsiteIcon :website="row" />
+                    <WebsiteIcon
+                        :website="group.find((item) => item.iconUrl) ?? row"
+                    />
                     <div class="flex max-w-52 min-w-0 flex-col">
                         <Link
                             v-if="row.serviceHref"
@@ -391,7 +440,25 @@ async function monitorSelected() {
                     >
                 </DashTd>
                 <DashTd>
-                    <div class="flex flex-col items-start gap-0.5">
+                    <div
+                        v-if="group.length > 1"
+                        class="flex gap-1 text-xs tabular-nums"
+                    >
+                        <span v-if="publicCount"
+                            >{{ publicCount }} {{ $t('Public website') }}</span
+                        >
+                        <span
+                            v-if="publicCount && publicCount < group.length"
+                            class="text-fg-muted"
+                            >·</span
+                        >
+                        <span v-if="publicCount < group.length"
+                            >{{ group.length - publicCount }}
+                            {{ $t('Private website') }}</span
+                        >
+                        <span v-if="row.isApi"> · API</span>
+                    </div>
+                    <div v-else class="flex flex-col items-start gap-0.5">
                         <span v-if="row.via === 'cloudflare'"
                             >Cloudflare Tunnel</span
                         >
@@ -417,34 +484,71 @@ async function monitorSelected() {
                     </div>
                 </DashTd>
                 <DashTd>
+                    <span v-if="!monitored" class="text-xs text-fg-muted">{{
+                        $t('Not monitored')
+                    }}</span>
+                    <div
+                        v-else-if="group.length > 1"
+                        class="flex flex-col text-xs tabular-nums"
+                    >
+                        <div class="flex gap-2">
+                            <span
+                                v-for="{ state, count } in counts"
+                                :key="state"
+                                :class="statusLook[state].text"
+                                >{{ statusLook[state].label }} {{ count }}</span
+                            >
+                        </div>
+                        <span class="text-fg-muted"
+                            >{{ $t('Monitored') }} {{ monitored }}/{{
+                                group.length
+                            }}</span
+                        >
+                    </div>
+                    <template v-else-if="row.monitor">
+                        <Link :href="row.monitor.href">
+                            <StatusBadge
+                                :status="tones[row.monitor.status]"
+                                :label="statusLook[row.monitor.status].label"
+                            />
+                        </Link>
+                        <span
+                            v-if="
+                                row.monitor.lastResponseMs != null &&
+                                !row.monitor.paused
+                            "
+                            class="text-xs text-fg-muted tabular-nums"
+                            :title="$t('Response time')"
+                            >{{ row.monitor.lastResponseMs }} ms</span
+                        >
+                    </template>
+                </DashTd>
+                <DashTd v-if="canManage">
+                    <DashButton
+                        v-if="group.length > 1"
+                        size="sm"
+                        :label="$t('Manage monitors')"
+                        :disabled="running"
+                        @click="activeGroup = activeGroup === key ? null : key"
+                    />
                     <WebsiteMonitorAction
+                        v-else-if="
+                            row.monitor ||
+                            (websiteMonitorSettings.canCreate &&
+                                canAddMonitor(row))
+                        "
+                        action-only
                         :website="row"
                         :service-name="row.name"
                         :machine-id="row.machineId"
                         :settings="websiteMonitorSettings"
                         :disabled="running"
                     />
-                    <span
-                        v-if="group.length > 1"
-                        class="text-xs text-fg-muted tabular-nums"
-                    >
-                        {{ $t('Monitored') }} {{ monitored }}/{{ group.length }}
-                        <span v-if="down" :class="statusLook.down.text">
-                            · {{ $t('Down') }} {{ down }}</span
-                        >
-                    </span>
-                    <span
-                        v-else-if="
-                            row.monitor?.lastResponseMs != null &&
-                            !row.monitor.paused
-                        "
-                        class="text-xs text-fg-muted tabular-nums"
-                        :title="$t('Response time')"
-                        >{{ row.monitor.lastResponseMs }} ms</span
-                    >
-                </DashTd>
-                <DashTd v-if="canManage">
+                    <span v-else class="text-xs text-fg-muted">{{
+                        $t('Unavailable')
+                    }}</span>
                     <DashButton
+                        v-if="group.length === 1"
                         size="sm"
                         :icon="Pencil"
                         :aria-label="$t('Edit website') + ' ' + row.name"

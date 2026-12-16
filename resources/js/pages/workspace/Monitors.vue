@@ -427,7 +427,9 @@ function remove(): void {
 }
 
 function bulk(action: 'check' | 'pause' | 'resume'): void {
-    const queue = [...selected.value];
+    const queue = selected.value.filter(
+        (monitor) => action !== 'check' || !monitor.local,
+    );
     bulkBusy.value = true;
     const next = (): void => {
         const m = queue.shift();
@@ -814,6 +816,9 @@ onBeforeUnmount(() => {
                         <DashButton
                             size="sm"
                             :label="$t('Check now')"
+                            :disabled="
+                                selected.every((monitor) => monitor.local)
+                            "
                             :loading="bulkBusy"
                             @click="bulk('check')"
                         />
@@ -1039,6 +1044,7 @@ onBeforeUnmount(() => {
                                     @click.stop
                                 >
                                     <DropdownMenuItem
+                                        v-if="!monitor.local"
                                         :disabled="monitor.paused"
                                         @select="checkNow(monitor)"
                                     >

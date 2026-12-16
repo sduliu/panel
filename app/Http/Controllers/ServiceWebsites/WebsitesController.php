@@ -117,6 +117,10 @@ final class WebsitesController
                     $url['path'] ?? '', $url['query'] ?? null,
                 ], JSON_THROW_ON_ERROR) : null;
                 $link = $row['link'];
+                if ($backend && ExistingSites::containerOf($service) !== null && $link['source'] === 'discovered'
+                    && ! isset($url['path']) && ! isset($url['query'])) {
+                    $group = json_encode([$machine->id, $key, 'container'], JSON_THROW_ON_ERROR);
+                }
                 $icon = ($backend ? $service['icon'] : null) ?? $link['iconUrl'] ?? null;
                 // A tunnel can resolve the panel's own hostname to a private Docker address.
                 if ($icon === null && $target === $panel?->url) {
@@ -124,7 +128,30 @@ final class WebsitesController
                 }
                 $image = preg_split('/[:@]/', basename((string) ($service['details']['image'] ?? '')))[0] ?? '';
                 $name = $row['name'];
-                if (isset($link['via']) && ! isset($service['label'])) {
+                if ($backend && ! isset($service['label']) && $link['source'] === 'discovered') {
+                    $name = match (strtolower($name)) {
+                        'sub2api' => 'Sub2API',
+                        'homarr' => 'Homarr',
+                        'uptime-kuma' => 'Uptime Kuma',
+                        'serverkit-panel' => 'ServerKit',
+                        'cpa-cliproxyapi' => 'CLIProxyAPI',
+                        'cpa-manager-plus' => 'CPA Manager Plus',
+                        'octopus' => 'Octopus',
+                        'resin' => 'Resin',
+                        'komari' => 'Komari',
+                        'alist' => 'AList',
+                        'mcphub' => 'MCPHub',
+                        'kavita' => 'Kavita',
+                        'homepage' => 'Homepage',
+                        'paseo' => 'Paseo',
+                        'ops-portal' => 'Ops Portal',
+                        'kiro-rs' => 'Kiro RS',
+                        default => match (preg_replace('/-(app|web|frontend)-\d+$/', '', strtolower($name))) {
+                            'subboost' => 'SubBoost',
+                            'aihot' => 'AIHot',
+                            default => $name,
+                        },
+                    };
                     $name = match ($image) {
                         'serveros-panel' => 'ServerOS',
                         'komari' => 'Komari',

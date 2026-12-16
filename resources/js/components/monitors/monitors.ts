@@ -5,6 +5,7 @@ export type Monitor = {
     id: number;
     name: string;
     type: 'http' | 'tcp';
+    local?: boolean;
     url: string | null;
     host: string | null;
     port: number | null;

@@ -17,6 +17,7 @@ export type Website = {
     host: string;
     source: 'discovered' | 'manual';
     canMonitor: boolean;
+    localCheck?: boolean;
     monitor: WebsiteMonitor | null;
 };
 
@@ -45,6 +46,9 @@ export type WebsiteMachine = { id: number; name: string; online: boolean };
 
 export const websiteKey = (row: WebsiteRow) => row.machineId + ':' + row.url;
 
+export const canAddMonitor = (row: Website) =>
+    !row.monitor && (row.canMonitor || !!row.localCheck);
+
 export function groupWebsites(rows: WebsiteRow[]) {
     const groups = new Map<string, WebsiteRow[]>();
     for (const row of rows) {
@@ -52,6 +56,9 @@ export function groupWebsites(rows: WebsiteRow[]) {
         const group = groups.get(key);
         if (group) group.push(row);
         else groups.set(key, [row]);
+    }
+    for (const group of groups.values()) {
+        group.sort((a, b) => Number(b.canMonitor) - Number(a.canMonitor));
     }
     return groups;
 }
@@ -72,8 +79,9 @@ export function addWebsiteMonitor(
             machine_id: machineId,
             type: 'http',
             url: website.url.split('#')[0],
-            interval,
-            timeout: 10,
+            local: !!website.localCheck,
+            interval: website.localCheck ? 300 : interval,
+            timeout: website.localCheck ? 5 : 10,
             alerts: true,
         },
     );

@@ -23,12 +23,14 @@ final class WebsiteMonitors
     public function __construct(private readonly Workspace $workspace)
     {
         $monitors = $workspace->monitors()->where('type', 'http')->orderBy('id')
-            ->get(['id', 'machine_id', 'name', 'url', 'status', 'paused', 'last_response_ms']);
+            ->get(['id', 'machine_id', 'local_machine_uid', 'name', 'url', 'status', 'paused', 'last_response_ms']);
         foreach ($monitors as $monitor) {
             $address = WebsiteAddress::parse((string) $monitor->url);
             if ($address !== null) {
                 $target = WebsiteAddress::target($address->url);
-                $this->first[$target] ??= $monitor;
+                if (! $monitor->isLocal()) {
+                    $this->first[$target] ??= $monitor;
+                }
                 if ($monitor->machine_id !== null) {
                     $this->machines[$monitor->machine_id][$target] ??= $monitor;
                 }

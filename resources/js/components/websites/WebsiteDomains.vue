@@ -9,7 +9,7 @@ import {
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import DashButton from '@/components/dash/DashButton.vue';
 import WebsiteMonitorAction from './WebsiteMonitorAction.vue';
-import { websiteKey } from './websites';
+import { canAddMonitor, websiteKey } from './websites';
 import type { WebsiteMonitorSettings, WebsiteRow } from './websites';
 
 const props = defineProps<{
@@ -78,7 +78,7 @@ onBeforeUnmount(() => setOpen(false));
             @pointerleave="leave"
             @click.capture="pinPreview"
         >
-            {{ $t(':count domains', { count: String(websites.length) }) }}
+            {{ $t(':count addresses', { count: String(websites.length) }) }}
             <ChevronDown class="size-3.5" :class="{ 'rotate-180': open }" />
         </PopoverTrigger>
         <PopoverPortal>
@@ -88,7 +88,7 @@ onBeforeUnmount(() => setOpen(false));
                 :collision-padding="12"
                 :side-offset="7"
                 hide-when-detached
-                :aria-label="websites[0].name + ' · ' + $t('Domains')"
+                :aria-label="websites[0].name + ' · ' + $t('Addresses')"
                 class="workspace-panel ds-modal z-50 max-h-[min(24rem,var(--reka-popover-content-available-height))] w-[min(32rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain p-1.5 font-ui text-[13px] text-fg-primary"
                 @open-auto-focus="!pinned && $event.preventDefault()"
                 @close-auto-focus="!pinned && $event.preventDefault()"
@@ -108,9 +108,7 @@ onBeforeUnmount(() => setOpen(false));
                             class="size-4 shrink-0"
                             :value="websiteKey(item)"
                             :aria-label="$t('Select :name', { name: item.url })"
-                            :disabled="
-                                running || !!item.monitor || !item.canMonitor
-                            "
+                            :disabled="running || !canAddMonitor(item)"
                         />
                         <div class="min-w-0 flex-1">
                             <a
@@ -118,8 +116,33 @@ onBeforeUnmount(() => setOpen(false));
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 class="font-medium break-all hover:underline"
-                                >{{ item.host }} ↗</a
+                                >{{ item.url }} ↗</a
                             >
+                            <div class="text-xs text-fg-muted">
+                                {{
+                                    item.canMonitor
+                                        ? $t('Public website')
+                                        : $t('Private website')
+                                }}
+                                <template v-if="item.via === 'tailscale'">
+                                    · Tailscale Serve</template
+                                >
+                                <template v-else-if="item.via === 'docker'">
+                                    · Docker</template
+                                >
+                                <template v-else-if="item.via === 'cloudflare'">
+                                    · Cloudflare Tunnel</template
+                                >
+                                <template
+                                    v-if="
+                                        !item.monitor &&
+                                        settings.canCreate &&
+                                        canAddMonitor(item)
+                                    "
+                                >
+                                    · {{ $t('Not monitored') }}</template
+                                >
+                            </div>
                             <div
                                 v-if="item.customName || item.note"
                                 class="text-xs break-words text-fg-muted"

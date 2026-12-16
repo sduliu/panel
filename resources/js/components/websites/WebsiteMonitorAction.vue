@@ -11,7 +11,7 @@ import type {
     WebsiteMonitor,
     WebsiteMonitorSettings,
 } from './websites';
-import { addWebsiteMonitor } from './websites';
+import { addWebsiteMonitor, canAddMonitor } from './websites';
 
 const props = defineProps<{
     website: Website;
@@ -19,6 +19,7 @@ const props = defineProps<{
     serviceName: string;
     settings: WebsiteMonitorSettings;
     disabled?: boolean;
+    actionOnly?: boolean;
 }>();
 
 const busy = ref(false);
@@ -45,7 +46,7 @@ async function add(): Promise<void> {
         busy.value ||
         monitor.value ||
         !props.settings.canCreate ||
-        !props.website.canMonitor
+        !canAddMonitor(props.website)
     )
         return;
     busy.value = true;
@@ -72,8 +73,14 @@ async function add(): Promise<void> {
 </script>
 
 <template>
+    <DashButton
+        v-if="monitor && actionOnly"
+        :href="monitor.href"
+        size="sm"
+        :label="$t('Manage monitors')"
+    />
     <Link
-        v-if="monitor"
+        v-else-if="monitor"
         :href="monitor.href"
         :title="monitor.name"
         :aria-label="`${monitor.name}: ${statusLook[monitor.status].label}`"
@@ -84,12 +91,17 @@ async function add(): Promise<void> {
         />
     </Link>
     <div
-        v-else-if="website.canMonitor && settings.canCreate"
+        v-else-if="canAddMonitor(website) && settings.canCreate"
         class="flex flex-wrap items-center gap-1.5"
     >
         <DashButton
             size="sm"
             :label="$t('Add to monitors')"
+            :title="
+                website.localCheck
+                    ? $t('Checked on this machine every 5 minutes.')
+                    : undefined
+            "
             :loading="busy"
             :disabled="disabled"
             @click="add"
@@ -101,5 +113,7 @@ async function add(): Promise<void> {
             >{{ error }}</span
         >
     </div>
-    <span v-else class="text-xs text-fg-muted">{{ $t('Not monitored') }}</span>
+    <span v-else-if="!actionOnly" class="text-xs text-fg-muted">{{
+        $t('Not monitored')
+    }}</span>
 </template>

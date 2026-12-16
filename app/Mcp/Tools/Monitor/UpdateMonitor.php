@@ -59,7 +59,7 @@ final class UpdateMonitor extends Tool
             throw new ToolError('Nothing to change: give at least one of '.implode(', ', self::FIELDS).'.');
         }
 
-        $data = app(MonitorSettings::class)->validate(MonitorInput::from($context, $arguments, $monitor), $context->workspace);
+        $data = app(MonitorSettings::class)->validate(MonitorInput::from($context, $arguments, $monitor), $context->workspace, $monitor);
         $before = Monitors::detail($monitor, $context)['settings'] + ['name' => $monitor->name];
 
         $changedTarget = MonitorSettings::update($monitor, $data);

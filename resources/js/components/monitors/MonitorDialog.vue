@@ -140,6 +140,13 @@ const focusRing =
                         {{ monitor ? $t('Edit monitor') : $t('New monitor') }}
                     </DialogTitle>
                     <DialogDescription
+                        v-if="monitor?.local"
+                        class="text-[13px]/5 text-(--ds-text-muted)"
+                    >
+                        {{ $t('Checked on this machine every 5 minutes.') }}
+                    </DialogDescription>
+                    <DialogDescription
+                        v-else
                         class="text-[13px]/5 text-(--ds-text-muted)"
                     >
                         {{
@@ -154,6 +161,7 @@ const focusRing =
 
                 <div class="flex flex-col gap-4 p-5">
                     <div
+                        v-if="!monitor?.local"
                         class="ds-segments self-start"
                         role="group"
                         :aria-label="$t('What to check')"
@@ -187,6 +195,7 @@ const focusRing =
                         }}</label>
                         <Input
                             id="monitor-url"
+                            :readonly="monitor?.local"
                             v-model="form.url"
                             type="url"
                             inputmode="url"
@@ -254,7 +263,7 @@ const focusRing =
                         <InputError :message="form.errors.name" />
                     </div>
 
-                    <div class="flex flex-col gap-1.5">
+                    <div v-if="!monitor?.local" class="flex flex-col gap-1.5">
                         <span :class="labelClass">{{ $t('Check every') }}</span>
                         <div class="max-w-full overflow-x-auto">
                             <div
@@ -349,7 +358,10 @@ const focusRing =
                                     :message="form.errors.expected_status"
                                 />
                             </div>
-                            <div class="flex flex-col gap-1.5 px-4 py-3">
+                            <div
+                                v-if="!monitor?.local"
+                                class="flex flex-col gap-1.5 px-4 py-3"
+                            >
                                 <label
                                     for="monitor-keyword"
                                     class="text-[13px]/5 font-medium"
@@ -377,6 +389,7 @@ const focusRing =
                         </template>
 
                         <div
+                            v-if="!monitor?.local"
                             class="flex items-center justify-between gap-4 px-4 py-3"
                         >
                             <label
@@ -399,7 +412,7 @@ const focusRing =
                         </div>
 
                         <div
-                            v-if="machines.length"
+                            v-if="machines.length && !monitor?.local"
                             class="flex items-center justify-between gap-4 px-4 py-3"
                         >
                             <span class="flex flex-col">

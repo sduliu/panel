@@ -198,13 +198,14 @@ class MonitorController extends Controller
             if (($full = MonitorSettings::limitReached($workspace)) !== null) {
                 throw ValidationException::withMessages(['name' => $full]);
             }
-            $monitor = $workspace->monitors()->create([...$data, 'status' => 'pending', 'next_check_at' => now()]);
+            $next = $data['local_machine_uid'] ? now()->addSeconds(Monitor::LOCAL_INTERVAL + Monitor::LOCAL_GRACE) : now();
+            $monitor = $workspace->monitors()->create([...$data, 'status' => 'pending', 'next_check_at' => $next]);
             Activity::record($workspace, 'monitor.add', $monitor->name, $monitor->machine, meta: ['target' => $monitor->target()]);
 
             return $monitor;
         }, attempts: 3);
 
-        if ($monitor->wasRecentlyCreated) {
+        if ($monitor->wasRecentlyCreated && ! $monitor->isLocal()) {
             defer(fn () => $runner->run(collect([$monitor->fresh(['workspace'])])));
         }
         if ($json) {
@@ -224,7 +225,7 @@ class MonitorController extends Controller
         $this->own($workspace, $monitor);
         Gate::authorize('manageMachines', $workspace);
 
-        MonitorSettings::update($monitor, $this->validated($request, $workspace));
+        MonitorSettings::update($monitor, $this->validated($request, $workspace, $monitor));
         Activity::record($workspace, 'monitor.update', $monitor->name, $monitor->machine);
 
         return back();
@@ -249,6 +250,7 @@ class MonitorController extends Controller
         $this->own($workspace, $monitor);
         Gate::authorize('manageMachines', $workspace);
 
+        abort_if($monitor->isLocal(), 422, __('Checked on this machine every 5 minutes.'));
         $runner->run(collect([$monitor->load('workspace')]));
 
         return back();
@@ -330,9 +332,9 @@ class MonitorController extends Controller
     /**
      * @return array<string, mixed>
      */
-    private function validated(Request $request, Workspace $workspace): array
+    private function validated(Request $request, Workspace $workspace, ?Monitor $monitor = null): array
     {
-        return app(MonitorSettings::class)->validate($request->all(), $workspace);
+        return app(MonitorSettings::class)->validate($request->all(), $workspace, $monitor);
     }
 
     /**

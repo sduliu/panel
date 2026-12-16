@@ -5,6 +5,9 @@ namespace App\Support\Monitors;
 use App\Models\Monitor;
 use App\Models\Workspace;
 use App\Support\Edition;
+use App\Support\Machines\MachinePolicies;
+use App\Support\ServiceWebsites\ServiceWebsites;
+use App\Support\ServiceWebsites\WebsiteAddress;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -35,7 +38,7 @@ class MonitorSettings
      *
      * @throws ValidationException
      */
-    public function validate(array $input, Workspace $workspace): array
+    public function validate(array $input, Workspace $workspace, ?Monitor $current = null): array
     {
         $min = $workspace->minMonitorInterval();
         $data = Validator::make($input, [
@@ -50,6 +53,7 @@ class MonitorSettings
             'keyword' => ['nullable', 'string', 'max:200'],
             'machine_id' => ['nullable', 'integer', Rule::exists('machines', 'id')->where('workspace_id', $workspace->id)],
             'alerts' => ['required', 'boolean'],
+            'local' => ['sometimes', 'boolean'],
         ], [
             'url.url' => 'Enter a full address, starting with http:// or https://.',
             'host.regex' => 'Enter a hostname or an IP address.',
@@ -60,8 +64,32 @@ class MonitorSettings
         }
 
         $http = $data['type'] === 'http';
+        $local = $current?->isLocal() ?? (bool) ($data['local'] ?? false);
+        $uid = null;
+        if ($local) {
+            $address = $http ? WebsiteAddress::parse((string) $data['url']) : null;
+            if (! $address || $address->publicCandidate() || ! Edition::selfHosted()
+                || (int) $data['interval'] !== Monitor::LOCAL_INTERVAL || (int) $data['timeout'] !== 5
+                || filled($data['keyword'] ?? null)) {
+                throw ValidationException::withMessages(['url' => __('Select a private address discovered on this machine.')]);
+            }
+            $data['url'] = $address->url;
+            if ($current !== null) {
+                if ($current->url !== $address->url || (int) $current->machine_id !== (int) ($data['machine_id'] ?? null)) {
+                    throw ValidationException::withMessages(['url' => __('Select a private address discovered on this machine.')]);
+                }
+                $uid = $current->local_machine_uid;
+            } else {
+                $machine = $workspace->countedMachines()->whereNull('disconnected_at')->whereKey($data['machine_id'] ?? null)->first();
+                if (! $machine?->uid || ! MachinePolicies::for($machine)->discovery
+                    || ! ((new ServiceWebsites($machine))->directory()[$address->url]['link']['localCheck'] ?? false)) {
+                    throw ValidationException::withMessages(['url' => __('Select a private address discovered on this machine.')]);
+                }
+                $uid = $machine->uid;
+            }
+        }
         $host = $http ? (string) parse_url((string) $data['url'], PHP_URL_HOST) : (string) $data['host'];
-        if ($this->resolver->resolve($host) === []) {
+        if (! $local && $this->resolver->resolve($host) === []) {
             throw ValidationException::withMessages([$http ? 'url' : 'host' => filter_var(trim($host, '[]'), FILTER_VALIDATE_IP) !== false || $this->resolves($host)
                 ? 'Private and internal addresses can’t be monitored from the panel.'
                 : "Couldn’t find {$host} in DNS."]);
@@ -78,6 +106,7 @@ class MonitorSettings
             'expected_status' => $http && isset($data['expected_status']) ? (int) $data['expected_status'] : null,
             'keyword' => $http && isset($data['keyword']) && trim($data['keyword']) !== '' ? trim($data['keyword']) : null,
             'machine_id' => $data['machine_id'] ?? null,
+            'local_machine_uid' => $uid,
             'alerts' => (bool) $data['alerts'],
         ];
     }
@@ -105,7 +134,8 @@ class MonitorSettings
             $monitor->openIncident()->first()?->update(['resolved_at' => now()]);
             $monitor->forceFill(['paused' => true, 'status' => 'pending', 'failures' => 0, 'status_changed_at' => now()])->save();
         } else {
-            $monitor->forceFill(['paused' => false, 'next_check_at' => now()])->save();
+            $monitor->forceFill(['paused' => false, 'next_check_at' => $monitor->isLocal()
+                ? now()->addSeconds(Monitor::LOCAL_INTERVAL + Monitor::LOCAL_GRACE) : now()])->save();
         }
     }
 

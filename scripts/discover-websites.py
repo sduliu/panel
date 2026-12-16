@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
@@ -364,9 +365,41 @@ def load_config(path):
     return config
 
 
-def publish(routes, config):
+def check_local(task):
+    monitor_id, route, deadline = task
+    target = urlsplit(route["url"])
+    client = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
+    start = time.monotonic()
+    if start >= deadline:
+        return None
+    conn = client(target.hostname, target.port, timeout=min(5, deadline - start))
+    try:
+        # Check the exact published entry point. Redirects count as responses.
+        conn.request("GET", target.path or "/", headers={"User-Agent": "ServerOS-Monitor/1.0"})
+        status = conn.getresponse().status
+    except (OSError, http.client.HTTPException, ValueError):
+        status = None
+    finally:
+        conn.close()
+    return {"id": monitor_id, "url": route["url"], "status": status, "ms": round((time.monotonic() - start) * 1000)}
+
+
+def selected_checks(selection, routes):
+    tasks = []
+    deadline = time.monotonic() + 24
+    for item in selection.split(","):
+        if not re.fullmatch(r"\d{1,3}:\d{1,20}", item):
+            continue
+        index, monitor_id = map(int, item.split(":"))
+        if index < len(routes) and routes[index]["via"] in ("tailscale", "docker"):
+            tasks.append((monitor_id, routes[index], deadline))
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        return [result for result in pool.map(check_local, tasks) if result is not None]
+
+
+def post_report(payload, config):
     url = urlsplit(config["endpoint"])
-    body = json.dumps({"at": int(time.time()), "routes": routes}).encode()
+    body = json.dumps({"at": int(time.time()), **payload}).encode()
     key = config["key"].encode()
     signature = hmac.new(key, body, hashlib.sha256).hexdigest()
     ca = Path("/etc/serveros/websites-ca.crt")
@@ -376,6 +409,7 @@ def publish(routes, config):
         client.request("POST", url.path, body, {
             "Content-Type": "application/json", "Accept": "application/json",
             "X-Website-Signature": signature,
+            "X-Website-Checks": "1",
             "X-Website-Collector": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         })
         response = client.getresponse()
@@ -383,8 +417,17 @@ def publish(routes, config):
             install_release(response, key, body)
         elif response.status != 204:
             raise RuntimeError(f"Website report rejected ({response.status})")
+        return response.getheader("X-Website-Checks")
     finally:
         client.close()
+
+
+def publish(routes, config):
+    selection = post_report({"routes": routes}, config)
+    if selection:
+        checks = selected_checks(selection, routes)
+        if checks:
+            post_report({"checks": checks}, config)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,151 @@
+<?php
+
+use App\Models\Machine;
+use App\Models\Monitor;
+use App\Models\User;
+use App\Models\Workspace;
+use App\Notifications\MonitorAlert;
+use App\Support\Machines\MachinePolicies;
+use App\Support\Monitors\MonitorRunner;
+use App\Support\Monitors\MonitorSettings;
+use App\Support\ServiceWebsites\WebsiteReport;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Str;
+use Inertia\Testing\AssertableInertia as Assert;
+
+beforeEach(function () {
+    config(['serveros.edition' => 'self-hosted', 'monitors.check_certificates' => true]);
+    Notification::fake();
+    Http::fake();
+    $this->space = Workspace::factory()->create(['alert_email' => true]);
+    $this->node = Machine::factory()->for($this->space)->create([
+        'uid' => (string) Str::uuid(), 'name' => 'edge',
+        'inventory' => ['services' => [
+            ['manager' => 'docker', 'key' => 'docker:abc', 'name' => 'sub2api'],
+            ['manager' => 'docker', 'key' => 'docker:xyz', 'name' => 'subboost-app-1'],
+        ]],
+    ]);
+    $this->privateUrl = 'https://node.tail123.ts.net:8445';
+    $this->routes = [
+        ['container' => 'sub2api', 'url' => $this->privateUrl.'/', 'via' => 'tailscale'],
+        ['container' => 'sub2api', 'url' => 'https://a.example.org', 'via' => 'cloudflare'],
+        ['container' => 'sub2api', 'url' => 'https://b.example.org', 'via' => 'cloudflare'],
+        ['container' => 'sub2api', 'url' => 'https://c.example.org', 'via' => 'cloudflare'],
+        ['container' => 'subboost-app-1', 'url' => 'http://100.70.0.1:1234', 'via' => 'docker'],
+    ];
+    $this->report = function (Machine $machine, array $payload) {
+        $body = ['at' => now()->timestamp, ...$payload];
+
+        return $this->postJson('/api/website-reports/'.$machine->uid, $body, [
+            'X-Website-Signature' => hash_hmac('sha256', json_encode($body, JSON_THROW_ON_ERROR), WebsiteReport::signingKey($machine)),
+            'X-Website-Checks' => '1',
+        ]);
+    };
+    ($this->report)($this->node, ['routes' => $this->routes])->assertNoContent()->assertHeaderMissing('X-Website-Checks');
+    $this->endpoint = $this->space->url('/monitors');
+    $this->payload = [
+        'type' => 'http', 'name' => 'Sub2API', 'local' => true, 'machine_id' => $this->node->id,
+        'url' => $this->privateUrl, 'alerts' => true, 'interval' => 300, 'timeout' => 5,
+    ];
+});
+
+test('one app combines its public and private addresses and keeps private monitor ownership machine-specific', function () {
+    $other = Machine::factory()->for($this->space)->create([
+        'uid' => (string) Str::uuid(), 'name' => 'second', 'inventory' => $this->node->inventory,
+    ]);
+    ($this->report)($other, ['routes' => [$this->routes[0]]])->assertNoContent();
+    $this->actingAs($this->space->owner)->postJson($this->endpoint, $this->payload)->assertCreated();
+    $this->postJson($this->endpoint, $this->payload)->assertOk();
+    $monitor = Monitor::sole();
+    expect($monitor->local_machine_uid)->toBe($this->node->uid);
+    $this->get($this->space->url('/websites'))->assertInertia(fn (Assert $page) => $page
+        ->has('websites', 6)
+        ->where('websites.0.name', 'Sub2API')->where('websites.0.localCheck', true)
+        ->where('websites.0.monitor.id', $monitor->id)->where('websites.5.monitor', null)
+        ->where('websites.4.name', 'SubBoost')->where('websites.4.localCheck', true)
+        ->where('websites', fn ($rows) => $rows->take(4)->pluck('domainGroup')->unique()->count() === 1
+            && $rows->pluck('domainGroup')->unique()->count() === 3));
+    $this->postJson($this->endpoint, [...$this->payload, 'machine_id' => $other->id])->assertCreated();
+    $this->postJson($this->endpoint, [...$this->payload, 'url' => $this->routes[4]['url']])->assertCreated();
+    expect(Monitor::count())->toBe(3);
+    Http::assertNothingSent();
+});
+
+test('local monitors only accept the selected machine’s discovered private endpoints', function () {
+    $viewer = User::factory()->create();
+    $this->space->members()->attach($viewer, ['role' => 'viewer']);
+    $this->actingAs($viewer)->postJson($this->endpoint, $this->payload)->assertForbidden();
+    $this->actingAs($this->space->owner);
+    foreach ([
+        ['machine_id' => Machine::factory()->create()->id], ['url' => 'http://127.0.0.1'],
+        ['url' => $this->privateUrl.'/admin'], ['url' => $this->routes[1]['url']],
+        ['interval' => 60], ['keyword' => 'test'], ['timeout' => 10],
+    ] as $change) {
+        $this->postJson($this->endpoint, [...$this->payload, ...$change])->assertUnprocessable();
+    }
+    MachinePolicies::for($this->node)->update(['discovery' => false]);
+    $this->postJson($this->endpoint, $this->payload)->assertUnprocessable();
+    expect(Monitor::count())->toBe(0);
+});
+
+test('signed local checks record HTTP results once, confirm an outage and alert on recovery', function () {
+    $this->actingAs($this->space->owner)->postJson($this->endpoint, $this->payload)->assertCreated();
+    $monitor = Monitor::sole();
+    $this->putJson($this->endpoint.'/'.$monitor->id, [...$this->payload, 'url' => 'https://other.test'])->assertUnprocessable();
+    $this->putJson($this->endpoint.'/'.$monitor->id, [...$this->payload, 'name' => 'Portal'])->assertRedirect();
+    $this->postJson($this->endpoint.'/'.$monitor->id.'/check')->assertUnprocessable();
+    ($this->report)($this->node, ['routes' => [...$this->routes, $this->routes[0]]])->assertHeader('X-Website-Checks', '0:'.$monitor->id);
+    $check = ['id' => $monitor->id, 'url' => $this->privateUrl.'/', 'status' => 503, 'ms' => 36];
+    $send = fn ($status) => ($this->report)($this->node, ['checks' => [[...$check, 'status' => $status]]])->assertNoContent();
+    $other = Machine::factory()->for($this->space)->create(['uid' => (string) Str::uuid()]);
+    ($this->report)($other, ['checks' => [$check]])->assertNoContent();
+    ($this->report)($this->node, ['checks' => [[...$check, 'url' => $this->routes[4]['url']]]])->assertNoContent();
+    ($this->report)($this->node, ['checks' => [$check], 'at' => now()->timestamp - 121])->assertForbidden();
+    expect($monitor->checks()->count())->toBe(0);
+    $send(503);
+    $send(503);
+    expect($monitor->checks()->sole()->status_code)->toBe(503)->and($monitor->fresh()->failures)->toBe(1);
+    Notification::assertNothingSent();
+    $this->travel(5)->minutes();
+    $send(null);
+    expect($monitor->fresh()->status)->toBe('down')->and($monitor->openIncident()->exists())->toBeTrue();
+    Notification::assertSentTo($this->space->owner, MonitorAlert::class, fn ($alert) => $alert->subject === 'Portal is down');
+    $this->travel(5)->minutes();
+    $send(302);
+    expect($monitor->fresh()->status)->toBe('up')->and($monitor->fresh()->last_response_ms)->toBe(36)
+        ->and($monitor->openIncident()->exists())->toBeFalse();
+    Notification::assertSentTo($this->space->owner, MonitorAlert::class, fn ($alert) => $alert->subject === 'Portal is back up');
+    MonitorSettings::pause($monitor->fresh(), true);
+    $this->travel(5)->minutes();
+    ($this->report)($this->node, ['routes' => $this->routes])->assertHeaderMissing('X-Website-Checks');
+    $send(500);
+    expect($monitor->checks()->count())->toBe(3);
+    Http::assertNothingSent();
+});
+
+test('missing local reports cannot leave stale uptime or trigger a panel probe', function () {
+    $this->actingAs($this->space->owner)->postJson($this->endpoint, $this->payload)->assertCreated();
+    $monitor = Monitor::sole();
+    $runner = app(MonitorRunner::class);
+    $this->travel(1)->seconds();
+    ($this->report)($this->node, ['routes' => []])->assertNoContent();
+    ($this->report)($this->node, ['checks' => [[
+        'id' => $monitor->id, 'url' => $this->privateUrl, 'status' => 200, 'ms' => 12,
+    ]]])->assertNoContent();
+    $runner->run(collect([$monitor]));
+    expect($monitor->checks()->count())->toBe(0);
+    foreach ([1, 2] as $attempt) {
+        $this->travel(8)->minutes();
+        $runner->runDue();
+        $runner->runDue();
+        expect($monitor->fresh()->failures)->toBe($attempt);
+    }
+    expect($monitor->fresh()->status)->toBe('down');
+    ($this->report)($this->node, ['routes' => $this->routes])->assertHeader('X-Website-Checks', '0:'.$monitor->id);
+    ($this->report)($this->node, ['checks' => [[
+        'id' => $monitor->id, 'url' => $this->privateUrl, 'status' => 200, 'ms' => 12,
+    ]]])->assertNoContent();
+    expect($monitor->fresh()->status)->toBe('up');
+    Http::assertNothingSent();
+});

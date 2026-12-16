@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  * @property int $id
  * @property int $workspace_id
  * @property int|null $machine_id
+ * @property string|null $local_machine_uid
  * @property string $name
  * @property string $type
  * @property string|null $url
@@ -48,6 +49,10 @@ class Monitor extends Model
     public const INTERVALS = [30, 60, 180, 300, 600, 1800];
 
     public const CONFIRM_AFTER = 2;
+
+    public const LOCAL_INTERVAL = 300;
+
+    public const LOCAL_GRACE = 120;
 
     public const DAYS = 90;
 
@@ -127,6 +132,11 @@ class Monitor extends Model
         return $this->type === 'http' && str_starts_with(strtolower((string) $this->url), 'https://');
     }
 
+    public function isLocal(): bool
+    {
+        return $this->local_machine_uid !== null;
+    }
+
     public function recordDay(bool $ok, ?int $ms, ?CarbonInterface $at = null): void
     {
         $at ??= now();
@@ -185,6 +195,7 @@ class Monitor extends Model
             'port' => $this->port,
             'target' => $this->target(),
             'machineId' => $this->machine_id,
+            'local' => $this->isLocal(),
             'interval' => $this->interval_seconds,
             'timeout' => $this->timeout_seconds,
             'expectedStatus' => $this->expected_status,

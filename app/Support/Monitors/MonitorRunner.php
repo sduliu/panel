@@ -8,12 +8,15 @@ use App\Models\MonitorCheck;
 use App\Models\MonitorIncident;
 use App\Support\StatusPages\StatusSubscriptions;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 class MonitorRunner
 {
     public const BATCH = 50;
 
     public const CERTIFICATE_EVERY_HOURS = 6;
+
+    private const MISSING_LOCAL_CHECK = 'No local check received.';
 
     public function __construct(
         private readonly MonitorProbe $probe,
@@ -43,13 +46,43 @@ class MonitorRunner
      */
     public function run(Collection $monitors): void
     {
-        $results = $this->probe->check($monitors);
+        [$local, $remote] = $monitors->partition(fn (Monitor $monitor) => $monitor->isLocal());
+        foreach ($local as $monitor) {
+            $this->applyLocal($monitor, null);
+        }
+        if ($remote->isEmpty()) {
+            return;
+        }
+        $results = $this->probe->check($remote);
 
-        foreach ($monitors as $monitor) {
+        foreach ($remote as $monitor) {
             if (isset($results[$monitor->id])) {
                 $this->apply($monitor, $results[$monitor->id]);
             }
         }
+    }
+
+    // A late collector and the scheduler can race. Only one can consume a check window.
+    public function applyLocal(Monitor $monitor, ?ProbeResult $result): void
+    {
+        DB::transaction(function () use ($monitor, $result) {
+            $current = Monitor::query()->whereKey($monitor->id)->where('paused', false)
+                ->where('local_machine_uid', $monitor->local_machine_uid)
+                ->where('machine_id', $monitor->machine_id)->where('url', $monitor->url)
+                ->lockForUpdate()->first();
+            if (! $current?->isLocal() || ! $current->workspace->isActive()) {
+                return;
+            }
+            if ($result === null && $current->next_check_at?->isFuture()) {
+                return;
+            }
+            // Cover the entire signed report window (two minutes of clock skew in either direction).
+            if ($result !== null && $current->last_checked_at?->getTimestamp() >= now()->getTimestamp() - 240
+                && $current->last_error !== self::MISSING_LOCAL_CHECK) {
+                return;
+            }
+            $this->apply($current, $result ?? ProbeResult::fail(self::MISSING_LOCAL_CHECK));
+        });
     }
 
     public function apply(Monitor $monitor, ProbeResult $result): void
@@ -77,7 +110,7 @@ class MonitorRunner
                 $monitor->status_changed_at = $now;
             }
             $monitor->failures = 0;
-            $monitor->next_check_at = $now->copy()->addSeconds($monitor->interval_seconds);
+            $monitor->next_check_at = $now->copy()->addSeconds($monitor->interval_seconds + ($monitor->isLocal() ? Monitor::LOCAL_GRACE : 0));
             $monitor->save();
 
             if ($wasDown) {
@@ -99,7 +132,8 @@ class MonitorRunner
                 $monitor->status = 'down';
                 $monitor->status_changed_at = $now;
             }
-            $monitor->next_check_at = $now->copy()->addSeconds($confirmed ? $monitor->interval_seconds : min(30, $monitor->interval_seconds));
+            $delay = $confirmed ? $monitor->interval_seconds : min(30, $monitor->interval_seconds);
+            $monitor->next_check_at = $now->copy()->addSeconds($monitor->isLocal() ? Monitor::LOCAL_INTERVAL + Monitor::LOCAL_GRACE : $delay);
             $monitor->save();
 
             if ($goesDown) {
@@ -129,7 +163,7 @@ class MonitorRunner
 
     private function certificate(Monitor $monitor): void
     {
-        if (! config('monitors.check_certificates') || ! $monitor->isHttps()) {
+        if ($monitor->isLocal() || ! config('monitors.check_certificates') || ! $monitor->isHttps()) {
             return;
         }
         if ($monitor->ssl_checked_at !== null && $monitor->ssl_checked_at->gt(now()->subHours(self::CERTIFICATE_EVERY_HOURS))) {

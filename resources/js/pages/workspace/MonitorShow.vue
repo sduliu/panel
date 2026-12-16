@@ -229,7 +229,9 @@ const tiles = computed<Figure[]>(() => {
     }
 
     const https =
-        m.type === 'http' && (m.url ?? '').toLowerCase().startsWith('https');
+        !m.local &&
+        m.type === 'http' &&
+        (m.url ?? '').toLowerCase().startsWith('https');
     if (https) {
         const days = daysUntil(m.sslExpiresAt, now.value);
         list.push({
@@ -384,6 +386,7 @@ function figureBorder(i: number): string {
                 @click="togglePause"
             />
             <DashButton
+                v-if="!monitor.local"
                 :label="$t('Check now')"
                 :loading="busy === 'check'"
                 :disabled="busy !== null || monitor.paused"
@@ -467,6 +470,9 @@ function figureBorder(i: number): string {
                 <span v-else>{{ address(monitor) }}</span>
                 <span class="mx-1.5" aria-hidden="true">·</span>
                 <span>
+                    <template v-if="monitor.local"
+                        >{{ $t('Private website') }} ·
+                    </template>
                     {{ cadence(monitor.interval)
                     }}<template v-if="machine && machineUrl"
                         >{{ $t(', on') + ' '
@@ -647,7 +653,11 @@ function figureBorder(i: number): string {
                             ? $t('Paused. Resume it to check again.')
                             : monitor.lastCheckedAt
                               ? $t('No checks in the last 7 days.')
-                              : $t('The first check runs within a few seconds.')
+                              : monitor.local
+                                ? $t('Checked on this machine every 5 minutes.')
+                                : $t(
+                                      'The first check runs within a few seconds.',
+                                  )
                     }}
                 </p>
             </DashTray>

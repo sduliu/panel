@@ -12,7 +12,7 @@ use App\Support\Traffic\ExistingSites;
  * @phpstan-import-type Site from ExistingSites
  * @phpstan-import-type Route from WebsiteReport
  *
- * @phpstan-type Website array{url: string, host: string, source: 'manual'|'discovered', canMonitor: bool, via?: string, iconUrl?: string|null, title?: string|null}
+ * @phpstan-type Website array{url: string, host: string, source: 'manual'|'discovered', canMonitor: bool, localCheck?: bool, via?: string, iconUrl?: string|null, title?: string|null}
  */
 final class ServiceWebsites
 {
@@ -59,6 +59,7 @@ final class ServiceWebsites
             if ($address !== null) {
                 $links[$address->url] ??= self::reported($address, $route);
                 $links[$address->url]['iconUrl'] = $route['iconUrl'] ?? null;
+                $links[$address->url]['localCheck'] = self::localCheck($address, $route);
             }
         }
         // nginx-ui may have its own Serve route, but it only manages the other configs.
@@ -182,8 +183,15 @@ final class ServiceWebsites
     {
         return [
             ...self::link($address, 'discovered'),
+            'localCheck' => self::localCheck($address, $route),
             'via' => $route['via'], 'title' => self::reportedTitle($address, $route), 'iconUrl' => $route['iconUrl'] ?? null,
         ];
+    }
+
+    /** @param Route $route */
+    public static function localCheck(WebsiteAddress $address, array $route): bool
+    {
+        return ! $address->publicCandidate() && in_array($route['via'], ['tailscale', 'docker'], true);
     }
 
     /** @param Route $route */

@@ -4,11 +4,15 @@ namespace App\Http\Controllers\ServiceWebsites;
 
 use App\Jobs\RefreshWebsiteIcon;
 use App\Models\Machine;
+use App\Models\Monitor;
 use App\Support\Edition;
 use App\Support\Machines\MachinePolicies;
+use App\Support\Monitors\MonitorRunner;
+use App\Support\Monitors\ProbeResult;
 use App\Support\ServiceWebsites\ServiceWebsites;
 use App\Support\ServiceWebsites\WebsiteAddress;
 use App\Support\ServiceWebsites\WebsiteReport;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -46,6 +50,9 @@ final class WebsiteReportController
         ), 403);
 
         // Validate only the signed body, never query string parameters.
+        if ($request->json()->has('checks')) {
+            return $this->checks($machine, $request);
+        }
         $data = Validator::make($request->json()->all(), [
             'at' => ['required', 'integer'],
             'routes' => ['present', 'array', 'list', 'max:256'],
@@ -77,6 +84,19 @@ final class WebsiteReportController
         }
         RefreshWebsiteIcon::refreshDue($jobs);
 
+        // Return positions in this machine's own report, never URLs supplied by the panel.
+        $checks = [];
+        if ($request->header('X-Website-Checks') === '1' && $machine->workspace->isActive()) {
+            $monitors = $this->monitors($machine)->pluck('id', 'url');
+            foreach ($data['routes'] as $index => $route) {
+                $address = WebsiteAddress::parse($route['url']);
+                if ($address && isset($monitors[$address->url]) && ServiceWebsites::localCheck($address, $route)) {
+                    $checks[$address->url] ??= $index.':'.$monitors[$address->url];
+                }
+            }
+        }
+        $headers = $checks ? ['X-Website-Checks' => implode(',', $checks)] : [];
+
         // Older collectors only understand 204. Offer this image's bundled file
         // to versioned clients, binding its signature to this specific report.
         $version = $request->header('X-Website-Collector');
@@ -86,11 +106,55 @@ final class WebsiteReportController
                 $signature = hash_hmac('sha256', "collector\n".hash('sha256', $body)."\n".$collector, WebsiteReport::signingKey($machine));
 
                 return response($collector, 200, [
+                    ...$headers,
                     'Content-Type' => 'application/octet-stream',
                     'X-Website-Release' => $signature,
                     'Cache-Control' => 'no-store',
                 ]);
             }
+        }
+
+        return response()->noContent(204, $headers);
+    }
+
+    /** @return Builder<Monitor> */
+    private function monitors(Machine $machine): Builder
+    {
+        return Monitor::query()->where('workspace_id', $machine->workspace_id)
+            ->where('machine_id', $machine->id)->where('local_machine_uid', $machine->uid)
+            ->where('type', 'http')->where('paused', false);
+    }
+
+    private function checks(Machine $machine, Request $request): Response
+    {
+        $data = Validator::make($request->json()->all(), [
+            'at' => ['required', 'integer'],
+            'routes' => ['missing'],
+            'checks' => ['required', 'array', 'list', 'max:256'],
+            'checks.*' => ['array:id,url,status,ms'],
+            'checks.*.id' => ['required', 'integer', 'distinct'],
+            'checks.*.url' => ['required', 'string', 'max:1024'],
+            'checks.*.status' => ['present', 'nullable', 'integer', 'between:100,599'],
+            'checks.*.ms' => ['required', 'integer', 'between:0,90000'],
+        ])->validate();
+        abort_if(abs(now()->timestamp - $data['at']) > 120, 403);
+        if (! MachinePolicies::for($machine)->discovery) {
+            return response()->noContent();
+        }
+        $monitors = $this->monitors($machine)->get()->keyBy('id');
+        $directory = (new ServiceWebsites($machine))->directory();
+        $runner = app(MonitorRunner::class);
+        foreach ($data['checks'] as $check) {
+            $monitor = $monitors->get($check['id']);
+            $address = WebsiteAddress::parse($check['url']);
+            if (! $monitor || ! $address || $monitor->url !== $address->url || ! ($directory[$address->url]['link']['localCheck'] ?? false)) {
+                continue;
+            }
+            $status = isset($check['status']) ? (int) $check['status'] : null;
+            $ms = (int) $check['ms'];
+            $ok = $monitor->expected_status !== null ? $status === $monitor->expected_status : $status >= 200 && $status < 400;
+            $runner->applyLocal($monitor, $ok ? new ProbeResult(true, $ms, $status)
+                : ProbeResult::fail($status === null ? 'No response.' : "Returned {$status}.", $ms, $status));
         }
 
         return response()->noContent();

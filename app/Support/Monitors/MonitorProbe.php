@@ -26,6 +26,9 @@ class MonitorProbe
         $http = [];
 
         foreach ($monitors as $monitor) {
+            if ($monitor->isLocal()) {
+                continue;
+            }
             if ($monitor->type === 'tcp') {
                 $results[$monitor->id] = $this->tcp($monitor);
 
