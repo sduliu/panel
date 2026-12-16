@@ -139,7 +139,35 @@ test('a website belongs to its upstream ahead of the proxy, its admin UI and Doc
         ->where('websites.0.name', 'Customer portal')
         ->where('websites.0.serviceHref', $workspace->url('/machines/'.$machine->id.'/services/docker:123abc'))
         ->where('websites.1.name', 'docs')
+        ->where('websites.1.domainGroup', null)
+        ->where('websites.2.domainGroup', null)
+        ->where('websites.3.domainGroup', null)
         ->where('websites.2.name', 'a')->where('websites.3.name', 'b'));
+});
+
+test('only aliases of the same backend endpoint share a directory group and service icon', function () {
+    $workspace = Workspace::factory()->create();
+    $first = serviceWebsiteMachine($workspace, 'alpha');
+    $second = serviceWebsiteMachine($workspace, 'beta');
+    foreach ([$first, $second] as $machine) {
+        $machine->forceFill([
+            'service_icons' => ['container:portal' => 'icons/portal.png'],
+            'service_links' => ['container:portal' => [
+                'https://a.example.com', 'https://b.example.com', 'https://c.example.com',
+                'https://a.example.com/admin', 'https://a.example.com:8443', 'http://a.example.com', 'https://a.example.com?health',
+            ]],
+            'traffic_sites' => null,
+        ])->save();
+    }
+    $this->actingAs($workspace->owner)->get($workspace->url('/websites'))->assertInertia(fn (Assert $page) => $page
+        ->has('websites', 14)
+        ->where('websites.0.iconUrl', fn ($url) => str_ends_with($url, '/icons/portal.png'))
+        ->where('websites', function ($rows) {
+            $groups = $rows->pluck('domainGroup');
+
+            return $groups->filter()->count() === 14 && $groups->unique()->count() === 10
+                && $groups->take(3)->unique()->count() === 1 && $groups[0] !== $groups[7];
+        }));
 });
 
 test('directory entries are scoped to a machine and can be renamed, annotated and removed independently', function () {
@@ -153,6 +181,7 @@ test('directory entries are scoped to a machine and can be renamed, annotated an
     $this->putJson($url, [...$data, 'action' => 'edit', 'machineId' => $second->id, 'name' => 'Portal'])->assertOk();
     $this->get($url)->assertInertia(fn (Assert $page) => $page->has('machines', 2)->has('websites', 4)
         ->where('websites.0.name', 'Main')->where('websites.0.standalone', true)
+        ->where('websites.0.domainGroup', null)->where('websites.0.iconUrl', null)
         ->where('websites.0.note', 'Internal team')->where('websites.0.serviceHref', null)
         ->where('websites.3.name', 'Portal')->where('websites.3.source', 'discovered'));
     $this->putJson($url, [...$data, 'action' => 'remove', 'machineId' => $second->id])->assertUnprocessable();

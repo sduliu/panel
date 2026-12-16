@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { Head, Link, router } from '@inertiajs/vue3';
-import { Plus, Pencil } from '@lucide/vue';
+import { ChevronDown, Plus, Pencil } from '@lucide/vue';
 import { trans } from 'laravel-vue-i18n';
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import DashButton from '@/components/dash/DashButton.vue';
 import { answerError } from '@/components/integrations/cloudflare';
 import DashTable from '@/components/dash/DashTable.vue';
@@ -15,7 +15,12 @@ import { statusLook } from '@/components/monitors/monitors';
 import type { MonitorStatus } from '@/components/monitors/monitors';
 import WebsiteMonitorAction from '@/components/websites/WebsiteMonitorAction.vue';
 import WebsiteEditor from '@/components/websites/WebsiteEditor.vue';
-import { addWebsiteMonitor } from '@/components/websites/websites';
+import WebsiteIcon from '@/components/websites/WebsiteIcon.vue';
+import {
+    addWebsiteMonitor,
+    groupWebsites,
+    websiteKey as keyOf,
+} from '@/components/websites/websites';
 import type {
     WebsiteMachine,
     WebsiteMonitorSettings,
@@ -49,7 +54,8 @@ const summary = computed(() => {
                 '/' +
                 props.machines.length,
         },
-        { label: trans('Websites'), value: props.websites.length },
+        { label: trans('Sites'), value: groupWebsites(props.websites).size },
+        { label: trans('Addresses'), value: props.websites.length },
         { label: trans('Monitored'), value: monitored.length },
         {
             label: trans('Up'),
@@ -92,7 +98,53 @@ const running = ref(false);
 const progress = ref('');
 const failures = ref<string[]>([]);
 const skipped = ref(0);
-const keyOf = (row: WebsiteRow) => row.machineId + ':' + row.url;
+const groups = computed(() => groupWebsites(rows.value));
+const hovered = ref<string | null>(null);
+const pinned = ref(new Set<string>());
+let hoverTimer: ReturnType<typeof setTimeout>;
+function enterGroup(event: PointerEvent, key: string) {
+    if (event.pointerType !== 'mouse') return;
+    clearTimeout(hoverTimer);
+    if (hovered.value === key) return;
+    hoverTimer = setTimeout(() => {
+        hovered.value = key;
+    }, 150);
+}
+function leaveGroup() {
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => {
+        hovered.value = null;
+    }, 180);
+}
+function toggleGroup(key: string) {
+    clearTimeout(hoverTimer);
+    hovered.value = null;
+    if (pinned.value.has(key)) pinned.value.delete(key);
+    else pinned.value.add(key);
+}
+onBeforeUnmount(() => clearTimeout(hoverTimer));
+const visibleRows = computed(() => {
+    const visible = [];
+    for (const [key, group] of groups.value) {
+        const expanded = hovered.value === key || pinned.value.has(key);
+        const monitored = group.filter((row) => row.monitor).length;
+        const down = group.filter(
+            (row) => row.monitor?.status === 'down',
+        ).length;
+        for (const row of expanded ? group : [group[0]]) {
+            visible.push({
+                row,
+                key,
+                expanded,
+                monitored,
+                down,
+                count: group.length,
+                first: row === group[0],
+            });
+        }
+    }
+    return visible;
+});
 const eligible = computed(() =>
     rows.value.filter((row) => row.canMonitor && !row.monitor),
 );
@@ -172,12 +224,12 @@ async function monitorSelected() {
             />
         </template>
         <dl
-            class="grid grid-cols-3 gap-y-4 rounded-xl border border-edge py-4 @min-[740px]:grid-cols-6"
+            class="grid grid-cols-4 gap-y-4 rounded-xl border border-edge py-4 @min-[800px]:grid-cols-7"
         >
             <div
                 v-for="item in summary"
                 :key="item.label"
-                class="border-r border-edge px-4 last:border-0"
+                class="border-r border-edge px-2 last:border-0 sm:px-4"
             >
                 <dt class="text-xs text-fg-muted">{{ item.label }}</dt>
                 <dd
@@ -295,9 +347,19 @@ async function monitorSelected() {
                 <DashTh v-if="canManage" :width="66">{{ $t('Edit') }}</DashTh>
             </template>
             <DashTr
-                v-for="row in rows"
+                v-for="{
+                    row,
+                    key,
+                    expanded,
+                    monitored,
+                    down,
+                    count,
+                    first,
+                } in visibleRows"
                 :key="keyOf(row)"
                 :selected="selected.includes(keyOf(row))"
+                @pointerenter="count > 1 && enterGroup($event, key)"
+                @pointerleave="count > 1 && leaveGroup()"
             >
                 <DashTd first :height="56">
                     <template v-if="websiteMonitorSettings.canCreate" #lead>
@@ -312,7 +374,8 @@ async function monitorSelected() {
                             "
                         />
                     </template>
-                    <div class="flex max-w-52 flex-col">
+                    <WebsiteIcon :website="row" />
+                    <div class="flex max-w-52 min-w-0 flex-col">
                         <Link
                             v-if="row.serviceHref"
                             :href="row.serviceHref"
@@ -332,6 +395,20 @@ async function monitorSelected() {
                             >{{ row.note }}</span
                         >
                     </div>
+                    <button
+                        v-if="first && count > 1"
+                        type="button"
+                        class="inline-flex shrink-0 items-center gap-1 rounded-md border border-edge px-1.5 py-1 text-xs text-fg-secondary hover:bg-surface-well"
+                        :aria-expanded="expanded"
+                        :title="pinned.has(key) ? $t('Collapse') : $t('Expand')"
+                        @click="toggleGroup(key)"
+                    >
+                        {{ $t(':count domains', { count: String(count) }) }}
+                        <ChevronDown
+                            class="size-3.5"
+                            :class="{ 'rotate-180': expanded }"
+                        />
+                    </button>
                 </DashTd>
                 <DashTd>{{ row.machineName }}</DashTd>
                 <DashTd>
@@ -356,7 +433,16 @@ async function monitorSelected() {
                         :disabled="running"
                     />
                     <span
-                        v-if="
+                        v-if="first && count > 1 && !expanded"
+                        class="text-xs text-fg-muted tabular-nums"
+                    >
+                        {{ $t('Monitored') }} {{ monitored }}/{{ count }}
+                        <span v-if="down" :class="statusLook.down.text">
+                            · {{ $t('Down') }} {{ down }}</span
+                        >
+                    </span>
+                    <span
+                        v-else-if="
                             row.monitor?.lastResponseMs != null &&
                             !row.monitor.paused
                         "

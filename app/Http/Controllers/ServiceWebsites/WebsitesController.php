@@ -11,6 +11,7 @@ use App\Support\Deploys\ServiceLabels;
 use App\Support\ServiceWebsites\ServiceWebsites;
 use App\Support\ServiceWebsites\WebsiteAddress;
 use App\Support\ServiceWebsites\WebsiteMonitors;
+use App\Support\Traffic\ExistingSites;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -101,8 +102,18 @@ final class WebsitesController
                 $service = $row['service'];
                 $entry = $machine->website_directory[$target] ?? null;
                 $key = isset($service['app']) ? 'app:'.$service['app'] : ($service['key'] ?? null);
+                // A shared proxy can serve unrelated sites. Group only aliases of the same backend endpoint.
+                $backend = $service !== null && $row['rank'] > 0 && ! ($entry['standalone'] ?? false)
+                    && ($row['link']['source'] === 'discovered' || ExistingSites::serverOf($service) === null);
+                $url = $backend ? parse_url($target) : null;
+                $group = isset($url['scheme']) ? json_encode([
+                    $machine->id, $key, $url['scheme'], $url['port'] ?? null,
+                    $url['path'] ?? '', $url['query'] ?? null,
+                ], JSON_THROW_ON_ERROR) : null;
                 $rows[] = [
                     ...$monitors->forLinks([$row['link']], $machine->id)[0],
+                    'domainGroup' => $group,
+                    'iconUrl' => $backend ? $service['icon'] : null,
                     'machineId' => $machine->id,
                     'machineName' => $machine->name,
                     'name' => $entry['name'] ?? $row['name'],

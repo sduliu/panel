@@ -26,6 +26,8 @@ export type WebsiteMonitorSettings = {
 };
 
 export type WebsiteRow = Website & {
+    domainGroup: string | null;
+    iconUrl: string | null;
     machineId: number;
     machineName: string;
     name: string;
@@ -37,6 +39,19 @@ export type WebsiteRow = Website & {
 };
 
 export type WebsiteMachine = { id: number; name: string; online: boolean };
+
+export const websiteKey = (row: WebsiteRow) => row.machineId + ':' + row.url;
+
+export function groupWebsites(rows: WebsiteRow[]) {
+    const groups = new Map<string, WebsiteRow[]>();
+    for (const row of rows) {
+        const key = row.domainGroup ?? websiteKey(row);
+        const group = groups.get(key);
+        if (group) group.push(row);
+        else groups.set(key, [row]);
+    }
+    return groups;
+}
 
 export function addWebsiteMonitor(
     website: Website,
