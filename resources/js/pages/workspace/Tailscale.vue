@@ -17,13 +17,36 @@ import {
 } from 'reka-ui';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import DashButton from '@/components/dash/DashButton.vue';
+import DashCheckbox from '@/components/dash/DashCheckbox.vue';
 import DashTable from '@/components/dash/DashTable.vue';
 import DashTd from '@/components/dash/DashTd.vue';
 import DashTh from '@/components/dash/DashTh.vue';
 import DashTr from '@/components/dash/DashTr.vue';
 import FilterPills from '@/components/dash/FilterPills.vue';
 import SearchWell from '@/components/dash/SearchWell.vue';
+import StatusBadge from '@/components/dash/StatusBadge.vue';
+import ToolbarButton from '@/components/dash/ToolbarButton.vue';
 import { ms, statusLook } from '@/components/monitors/monitors';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
+    nextSortState,
+    sortItems,
+    tailscaleCheckNaturalDir,
+    tailscaleCheckSortValue,
+    tailscaleDeviceNaturalDir,
+    tailscaleDeviceSortValue,
+} from '@/components/websites/tableSort';
+import type {
+    SortState,
+    TailscaleCheckSortKey,
+    TailscaleDeviceSortKey,
+} from '@/components/websites/tableSort';
 import WebsiteMonitorAction from '@/components/websites/WebsiteMonitorAction.vue';
 import type {
     Website,
@@ -87,6 +110,20 @@ const query = ref('');
 const search = ref('');
 const status = ref<'all' | 'online' | 'offline'>('all');
 const system = ref('');
+const deviceSort = ref<SortState<TailscaleDeviceSortKey>>({
+    key: 'lastSeen',
+    dir: 'desc',
+});
+const checkSort = ref<SortState<TailscaleCheckSortKey>>({
+    key: 'status',
+    dir: 'asc',
+});
+const tones = {
+    up: 'live',
+    down: 'down',
+    paused: 'stopped',
+    pending: 'deploying',
+} as const;
 const systems = computed(() =>
     [
         ...new Set(
@@ -94,6 +131,7 @@ const systems = computed(() =>
         ),
     ].sort(),
 );
+const systemLabel = computed(() => system.value || trans('Operating system'));
 const online = computed(() => props.devices.filter((d) => d.online).length);
 const filters = computed(() => [
     { value: 'all' as const, label: trans('All'), count: props.devices.length },
@@ -108,9 +146,19 @@ const filters = computed(() => [
         count: props.devices.length - online.value,
     },
 ]);
+function deviceSortDirOf(key: TailscaleDeviceSortKey) {
+    return deviceSort.value.key === key ? deviceSort.value.dir : null;
+}
+function toggleDeviceSort(key: TailscaleDeviceSortKey) {
+    deviceSort.value = nextSortState(
+        deviceSort.value,
+        key,
+        tailscaleDeviceNaturalDir,
+    );
+}
 const devices = computed(() =>
-    props.devices
-        .filter(
+    sortItems(
+        props.devices.filter(
             (d) =>
                 (!system.value || d.os === system.value) &&
                 (status.value === 'all' ||
@@ -127,12 +175,11 @@ const devices = computed(() =>
                     .join(' ')
                     .toLowerCase()
                     .includes(query.value.trim().toLowerCase()),
-        )
-        .sort(
-            (a, b) =>
-                Number(b.online) - Number(a.online) ||
-                a.name.localeCompare(b.name),
         ),
+        (device) => tailscaleDeviceSortValue(device, deviceSort.value.key),
+        (device) => device.name,
+        deviceSort.value.dir,
+    ),
 );
 const sourceId = ref<number>();
 const sources = computed(() =>
@@ -153,10 +200,25 @@ const source = computed(
     () =>
         sources.value.find((s) => s.id === sourceId.value) ?? sources.value[0],
 );
+const sourceLabel = computed(() =>
+    source.value
+        ? `${source.value.name} · ${source.value.monitored}/${source.value.count}`
+        : trans('Probe machine'),
+);
 const monitoredOnly = ref(false);
+function checkSortDirOf(key: TailscaleCheckSortKey) {
+    return checkSort.value.key === key ? checkSort.value.dir : null;
+}
+function toggleCheckSort(key: TailscaleCheckSortKey) {
+    checkSort.value = nextSortState(
+        checkSort.value,
+        key,
+        tailscaleCheckNaturalDir,
+    );
+}
 const checks = computed(() =>
-    props.targets
-        .flatMap((target) => {
+    sortItems(
+        props.targets.flatMap((target) => {
             const probe = target.probes.find((p) => p.id === source.value?.id);
             if (!probe || (monitoredOnly.value && !probe.monitor)) return [];
             if (
@@ -167,12 +229,11 @@ const checks = computed(() =>
             )
                 return [];
             return [{ ...target, ...probe }];
-        })
-        .sort(
-            (a, b) =>
-                Number(!!b.monitor) - Number(!!a.monitor) ||
-                a.name.localeCompare(b.name),
-        ),
+        }),
+        (row) => tailscaleCheckSortValue(row, checkSort.value.key),
+        (row) => row.name,
+        checkSort.value.dir,
+    ),
 );
 const refreshed = computed(() =>
     Math.max(0, ...props.devices.map((device) => device.reportedAt)),
@@ -252,8 +313,6 @@ onMounted(() => {
     timer = setInterval(refresh, 60000);
 });
 onBeforeUnmount(() => clearInterval(timer));
-const selectClass =
-    'h-8 rounded-lg border border-edge-field bg-surface-well px-2 text-[13px] text-fg-secondary';
 </script>
 
 <template>
@@ -303,24 +362,78 @@ const selectClass =
                     :options="filters"
                     :label="$t('Status')"
                 />
-                <select
-                    v-model="system"
-                    :class="selectClass"
-                    :aria-label="$t('Operating system')"
-                >
-                    <option value="">{{ $t('Operating system') }}</option>
-                    <option v-for="os in systems" :key="os" :value="os">
-                        {{ os }}
-                    </option>
-                </select>
+                <DropdownMenu>
+                    <DropdownMenuTrigger as-child>
+                        <ToolbarButton
+                            icon="filter-fill"
+                            :label="systemLabel"
+                            :active="system !== ''"
+                            menu
+                        />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                        class="max-h-80 min-w-44 overflow-y-auto font-ui"
+                        align="start"
+                    >
+                        <DropdownMenuItem @select="system = ''">
+                            {{ $t('All') }}
+                            <Check
+                                v-if="system === ''"
+                                class="ml-auto size-3.5"
+                            />
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator v-if="systems.length" />
+                        <DropdownMenuItem
+                            v-for="os in systems"
+                            :key="os"
+                            @select="system = os"
+                        >
+                            <span class="capitalize">{{ os }}</span>
+                            <Check
+                                v-if="system === os"
+                                class="ml-auto size-3.5"
+                            />
+                        </DropdownMenuItem>
+                    </DropdownMenuContent>
+                </DropdownMenu>
             </div>
-            <DashTable v-if="devices.length">
-                <template #head
-                    ><DashTh first>{{ $t('Machine') }}</DashTh
-                    ><DashTh>{{ $t('Addresses') }}</DashTh
-                    ><DashTh>{{ $t('Version') }}</DashTh
-                    ><DashTh>{{ $t('Last seen') }}</DashTh></template
-                >
+            <DashTable v-if="devices.length" class="border-t border-edge">
+                <template #head>
+                    <DashTh
+                        first
+                        icon="machines-fill"
+                        sortable
+                        :sort-dir="deviceSortDirOf('name')"
+                        @sort="toggleDeviceSort('name')"
+                    >
+                        {{ $t('Machine') }}
+                    </DashTh>
+                    <DashTh
+                        icon="globe-fill"
+                        sortable
+                        :sort-dir="deviceSortDirOf('address')"
+                        @sort="toggleDeviceSort('address')"
+                    >
+                        {{ $t('Addresses') }}
+                    </DashTh>
+                    <DashTh
+                        icon="code-fill"
+                        sortable
+                        :sort-dir="deviceSortDirOf('version')"
+                        @sort="toggleDeviceSort('version')"
+                    >
+                        {{ $t('Version') }}
+                    </DashTh>
+                    <DashTh
+                        icon="activity-fill"
+                        sortable
+                        :sort-dir="deviceSortDirOf('lastSeen')"
+                        class="border-r-0!"
+                        @sort="toggleDeviceSort('lastSeen')"
+                    >
+                        {{ $t('Last seen') }}
+                    </DashTh>
+                </template>
                 <DashTr v-for="device in devices" :key="device.id">
                     <DashTd first :height="74">
                         <div class="flex flex-col gap-0.5">
@@ -426,46 +539,102 @@ const selectClass =
             </p>
         </template>
         <template v-else>
-            <div class="flex flex-wrap items-center gap-3 text-[13px]">
-                <label class="flex items-center gap-2"
-                    >{{ $t('Probe machine') }}
-                    <select
-                        :value="source?.id"
-                        :class="selectClass"
-                        @change="
-                            sourceId = Number(
-                                ($event.target as HTMLSelectElement).value,
-                            )
-                        "
-                    >
-                        <option v-for="s in sources" :key="s.id" :value="s.id">
-                            {{ s.name }} · {{ s.monitored }}/{{ s.count }}
-                        </option>
-                    </select>
-                </label>
+            <div class="flex flex-wrap items-center gap-2 text-[13px]">
+                <div class="flex items-center gap-2">
+                    <span class="text-fg-muted">{{ $t('Probe machine') }}</span>
+                    <DropdownMenu v-if="sources.length">
+                        <DropdownMenuTrigger as-child>
+                            <ToolbarButton
+                                icon="machines-fill"
+                                :label="sourceLabel"
+                                active
+                                menu
+                            />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent
+                            class="max-h-80 min-w-52 overflow-y-auto font-ui"
+                            align="start"
+                        >
+                            <DropdownMenuItem
+                                v-for="s in sources"
+                                :key="s.id"
+                                @select="sourceId = s.id"
+                            >
+                                {{ s.name }} · {{ s.monitored }}/{{ s.count }}
+                                <Check
+                                    v-if="source?.id === s.id"
+                                    class="ml-auto size-3.5"
+                                />
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                </div>
                 <SearchWell
                     v-model="search"
-                    class="grow"
+                    class="min-w-48 grow"
                     :placeholder="$t('Search websites')"
                 />
-                <label class="flex items-center gap-2"
-                    ><input v-model="monitoredOnly" type="checkbox" />{{
-                        $t('Monitored')
-                    }}</label
+                <label
+                    class="flex cursor-pointer items-center gap-2 text-fg-secondary hover:text-fg-primary"
                 >
+                    <DashCheckbox
+                        v-model="monitoredOnly"
+                        :label="$t('Monitored')"
+                    />
+                    <span>{{ $t('Monitored') }}</span>
+                </label>
             </div>
             <p class="text-xs text-fg-muted">
                 {{ $t('Checked across Tailscale every 5 minutes.') }}
             </p>
-            <DashTable v-if="checks.length && source">
-                <template #head
-                    ><DashTh first>{{ $t('Website') }}</DashTh
-                    ><DashTh>{{ $t('Target') }}</DashTh
-                    ><DashTh>{{ $t('Status') }}</DashTh
-                    ><DashTh>{{ $t('Response time') }}</DashTh
-                    ><DashTh>{{ $t('Last check') }}</DashTh
-                    ><DashTh>{{ $t('Actions') }}</DashTh></template
-                >
+            <DashTable
+                v-if="checks.length && source"
+                class="border-t border-edge"
+            >
+                <template #head>
+                    <DashTh
+                        first
+                        icon="globe-fill"
+                        sortable
+                        :sort-dir="checkSortDirOf('name')"
+                        @sort="toggleCheckSort('name')"
+                    >
+                        {{ $t('Website') }}
+                    </DashTh>
+                    <DashTh
+                        icon="machines-fill"
+                        sortable
+                        :sort-dir="checkSortDirOf('target')"
+                        @sort="toggleCheckSort('target')"
+                    >
+                        {{ $t('Target') }}
+                    </DashTh>
+                    <DashTh
+                        icon="monitors-fill"
+                        sortable
+                        :sort-dir="checkSortDirOf('status')"
+                        @sort="toggleCheckSort('status')"
+                    >
+                        {{ $t('Status') }}
+                    </DashTh>
+                    <DashTh
+                        icon="sort-fill"
+                        sortable
+                        :sort-dir="checkSortDirOf('response')"
+                        @sort="toggleCheckSort('response')"
+                    >
+                        {{ $t('Response time') }}
+                    </DashTh>
+                    <DashTh
+                        icon="history"
+                        sortable
+                        :sort-dir="checkSortDirOf('checked')"
+                        @sort="toggleCheckSort('checked')"
+                    >
+                        {{ $t('Last check') }}
+                    </DashTh>
+                    <DashTh class="border-r-0!">{{ $t('Actions') }}</DashTh>
+                </template>
                 <DashTr
                     v-for="row in checks"
                     :key="row.id + ':' + row.machineId + ':' + row.url"
@@ -486,17 +655,26 @@ const selectClass =
                         </div></DashTd
                     >
                     <DashTd :height="64">{{ row.machineName }}</DashTd>
-                    <DashTd :height="64"
-                        ><Link
-                            v-if="row.monitor"
-                            :href="row.monitor.href"
-                            :class="statusLook[row.monitor.status].text"
-                            >{{ statusLook[row.monitor.status].label }}
-                            {{ row.code }}</Link
-                        ><span v-else class="text-fg-muted">{{
+                    <DashTd :height="64">
+                        <template v-if="row.monitor">
+                            <Link :href="row.monitor.href">
+                                <StatusBadge
+                                    :status="tones[row.monitor.status]"
+                                    :label="
+                                        statusLook[row.monitor.status].label
+                                    "
+                                />
+                            </Link>
+                            <span
+                                v-if="row.code"
+                                class="text-xs text-fg-muted tabular-nums"
+                                >{{ row.code }}</span
+                            >
+                        </template>
+                        <span v-else class="text-xs text-fg-muted">{{
                             $t('Not monitored')
-                        }}</span></DashTd
-                    >
+                        }}</span>
+                    </DashTd>
                     <DashTd :height="64">{{
                         ms(row.monitor?.lastResponseMs)
                     }}</DashTd>

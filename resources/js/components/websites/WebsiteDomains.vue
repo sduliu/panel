@@ -8,6 +8,7 @@ import {
 } from 'reka-ui';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import DashButton from '@/components/dash/DashButton.vue';
+import DashCheckbox from '@/components/dash/DashCheckbox.vue';
 import WebsiteMonitorAction from './WebsiteMonitorAction.vue';
 import { canAddMonitor, websiteKey } from './websites';
 import type { WebsiteMonitorSettings, WebsiteRow } from './websites';
@@ -64,6 +65,12 @@ function edit(website: WebsiteRow) {
     emit('edit', website);
 }
 
+function toggleItem(key: string, checked: boolean) {
+    selected.value = checked
+        ? [...new Set([...selected.value, key])]
+        : selected.value.filter((item) => item !== key);
+}
+
 watch(open, (value) => {
     if (!value) pinned.value = false;
 });
@@ -101,14 +108,14 @@ onBeforeUnmount(() => setOpen(false));
                         :key="websiteKey(item)"
                         class="flex items-center gap-2 rounded-md px-2 py-2.5 hover:bg-surface-hover"
                     >
-                        <input
+                        <DashCheckbox
                             v-if="settings.canCreate"
-                            v-model="selected"
-                            type="checkbox"
-                            class="size-4 shrink-0"
-                            :value="websiteKey(item)"
-                            :aria-label="$t('Select :name', { name: item.url })"
+                            :model-value="selected.includes(websiteKey(item))"
+                            :label="$t('Select :name', { name: item.url })"
                             :disabled="running || !canAddMonitor(item)"
+                            @update:model-value="
+                                toggleItem(websiteKey(item), $event)
+                            "
                         />
                         <div class="min-w-0 flex-1">
                             <a

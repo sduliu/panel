@@ -52,14 +52,13 @@ defineSlots<{
             class="flex h-10 items-center pr-3"
             :class="first ? 'gap-3 pl-5' : 'gap-2 pl-3.5'"
         >
+            <slot name="lead" />
             <button
                 v-if="sortable"
                 type="button"
-                class="flex h-full min-w-0 cursor-pointer items-center rounded-[5px] text-left hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--ds-ring)"
-                :class="first ? 'gap-3' : 'gap-2'"
+                class="flex h-full min-w-0 cursor-pointer items-center gap-2 rounded-[5px] text-left hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--ds-ring)"
                 @click="emit('sort')"
             >
-                <slot name="lead" />
                 <FilledIcon v-if="icon" :name="icon" class="text-fg-muted" />
                 <span
                     class="truncate text-[13px]/5 font-medium tracking-[-0.01em] whitespace-nowrap"
@@ -89,7 +88,6 @@ defineSlots<{
                 />
             </button>
             <template v-else>
-                <slot name="lead" />
                 <FilledIcon v-if="icon" :name="icon" class="text-fg-muted" />
                 <span
                     class="truncate text-[13px]/5 font-medium tracking-[-0.01em] whitespace-nowrap text-fg-secondary"

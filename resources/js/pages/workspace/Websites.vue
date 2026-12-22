@@ -1,24 +1,43 @@
 <script setup lang="ts">
 import { Head, Link, router } from '@inertiajs/vue3';
-import { Plus, Pencil, Network } from '@lucide/vue';
-import { workspacePath } from '@/lib/workspaceRoute';
+import { Check, Network, Pencil, Plus } from '@lucide/vue';
 import { trans } from 'laravel-vue-i18n';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import DashButton from '@/components/dash/DashButton.vue';
-import StatusBadge from '@/components/dash/StatusBadge.vue';
-import { answerError } from '@/components/integrations/cloudflare';
+import DashCheckbox from '@/components/dash/DashCheckbox.vue';
 import DashTable from '@/components/dash/DashTable.vue';
 import DashTd from '@/components/dash/DashTd.vue';
 import DashTh from '@/components/dash/DashTh.vue';
 import DashTr from '@/components/dash/DashTr.vue';
+import DashTray from '@/components/dash/DashTray.vue';
 import FilterPills from '@/components/dash/FilterPills.vue';
 import SearchWell from '@/components/dash/SearchWell.vue';
+import StatusBadge from '@/components/dash/StatusBadge.vue';
+import ToolbarButton from '@/components/dash/ToolbarButton.vue';
+import { answerError } from '@/components/integrations/cloudflare';
 import { statusLook } from '@/components/monitors/monitors';
 import type { MonitorStatus } from '@/components/monitors/monitors';
-import WebsiteMonitorAction from '@/components/websites/WebsiteMonitorAction.vue';
-import WebsiteEditor from '@/components/websites/WebsiteEditor.vue';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
+    nextSortState,
+    sortItems,
+    websiteGroupSortValue,
+    websiteNaturalDir,
+} from '@/components/websites/tableSort';
+import type {
+    SortState,
+    WebsiteSortKey,
+} from '@/components/websites/tableSort';
 import WebsiteDomains from '@/components/websites/WebsiteDomains.vue';
+import WebsiteEditor from '@/components/websites/WebsiteEditor.vue';
 import WebsiteIcon from '@/components/websites/WebsiteIcon.vue';
+import WebsiteMonitorAction from '@/components/websites/WebsiteMonitorAction.vue';
 import {
     addWebsiteMonitor,
     canAddMonitor,
@@ -31,6 +50,7 @@ import type {
     WebsiteRow,
 } from '@/components/websites/websites';
 import WorkspacePage from '@/components/workspace/WorkspacePage.vue';
+import { workspacePath } from '@/lib/workspaceRoute';
 
 const props = defineProps<{
     websites: WebsiteRow[];
@@ -43,11 +63,23 @@ const query = ref('');
 const machine = ref<number | 'all'>('all');
 const source = ref<'all' | WebsiteRow['source']>('all');
 const status = ref<MonitorStatus | 'none' | 'all'>('all');
+const sort = ref<SortState<WebsiteSortKey> | null>(null);
 const sources = computed(() => [
     { value: 'all' as const, label: trans('All sources') },
     { value: 'discovered' as const, label: trans('Discovered') },
     { value: 'manual' as const, label: trans('Manual') },
 ]);
+const machineLabel = computed(
+    () =>
+        props.machines.find((item) => item.id === machine.value)?.name ??
+        trans('All machines'),
+);
+const statusLabel = computed(() => {
+    if (status.value === 'all') return trans('All statuses');
+    if (status.value === 'none') return trans('Not monitored');
+
+    return statusLook[status.value].label;
+});
 const editing = ref<WebsiteRow | null>();
 const summary = computed(() => {
     const monitored = props.websites.filter((row) => row.monitor);
@@ -129,8 +161,16 @@ const tones = {
     paused: 'stopped',
     pending: 'deploying',
 } as const;
-const visibleRows = computed(() =>
-    Array.from(groupWebsites(rows.value), ([key, group]) => {
+function sortDirOf(key: WebsiteSortKey) {
+    return sort.value?.key === key ? sort.value.dir : null;
+}
+
+function toggleSort(key: WebsiteSortKey) {
+    sort.value = nextSortState(sort.value, key, websiteNaturalDir);
+}
+
+const visibleRows = computed(() => {
+    const grouped = Array.from(groupWebsites(rows.value), ([key, group]) => {
         const candidates = group.filter(canAddMonitor).map(keyOf);
         const picked = candidates.filter((id) =>
             selected.value.includes(id),
@@ -152,8 +192,19 @@ const visibleRows = computed(() =>
             monitored: group.filter((item) => item.monitor).length,
             publicCount: group.filter((item) => item.canMonitor).length,
         };
-    }),
-);
+    });
+
+    if (!sort.value) return grouped;
+
+    const current = sort.value;
+
+    return sortItems(
+        grouped,
+        (item) => websiteGroupSortValue(item, current.key),
+        (item) => item.row.name,
+        current.dir,
+    );
+});
 const eligible = computed(() => rows.value.filter(canAddMonitor));
 function toggleGroup(candidates: string[], checked: boolean) {
     selected.value = checked
@@ -241,23 +292,33 @@ async function monitorSelected() {
                 @click="editing = null"
             />
         </template>
-        <dl
-            class="grid grid-cols-4 gap-y-4 rounded-xl border border-edge py-4 @min-[800px]:grid-cols-7"
+        <DashTray
+            icon="globe-fill"
+            :title="$t('Overview')"
+            panel-class="px-0 py-0"
         >
-            <div
-                v-for="item in summary"
-                :key="item.label"
-                class="border-r border-edge px-2 last:border-0 sm:px-4"
+            <dl
+                class="grid grid-cols-2 sm:grid-cols-4 @min-[800px]:grid-cols-7"
             >
-                <dt class="text-xs text-fg-muted">{{ item.label }}</dt>
-                <dd
-                    class="mt-1 text-xl font-semibold tabular-nums"
-                    :class="item.color"
+                <div
+                    v-for="item in summary"
+                    :key="item.label"
+                    class="flex min-w-0 flex-col gap-0.5 border-r-[0.5px] border-b-[0.5px] border-edge-row px-4 py-3 last:border-r-0 @min-[800px]:border-b-0"
                 >
-                    {{ item.value }}
-                </dd>
-            </div>
-        </dl>
+                    <dt
+                        class="truncate text-[12px]/4 tracking-[-0.005em] text-fg-tertiary"
+                    >
+                        {{ item.label }}
+                    </dt>
+                    <dd
+                        class="text-[18px]/6 font-medium tracking-[-0.02em] tabular-nums"
+                        :class="item.color ?? 'text-fg-primary'"
+                    >
+                        {{ item.value }}
+                    </dd>
+                </div>
+            </dl>
+        </DashTray>
         <div class="flex flex-wrap items-center gap-2">
             <SearchWell v-model="query" :placeholder="$t('Search websites')" />
             <FilterPills
@@ -265,51 +326,97 @@ async function monitorSelected() {
                 :options="sources"
                 :label="$t('Source')"
             />
-            <select
-                v-model="machine"
-                :aria-label="$t('Machine')"
-                class="h-8 rounded-lg border border-edge-field bg-surface-well px-2 text-sm"
-            >
-                <option value="all">{{ $t('All machines') }}</option>
-                <option v-for="{ id, name } in machines" :key="id" :value="id">
-                    {{ name }}
-                </option>
-            </select>
-            <select
-                v-model="status"
-                :aria-label="$t('Monitor status')"
-                class="h-8 rounded-lg border border-edge-field bg-surface-well px-2 text-sm"
-            >
-                <option value="all">{{ $t('All statuses') }}</option>
-                <option
-                    v-for="(look, value) in statusLook"
-                    :key="value"
-                    :value="value"
+            <DropdownMenu>
+                <DropdownMenuTrigger as-child>
+                    <ToolbarButton
+                        icon="machines-fill"
+                        :label="machineLabel"
+                        :active="machine !== 'all'"
+                        menu
+                    />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                    class="max-h-80 min-w-44 overflow-y-auto font-ui"
+                    align="start"
                 >
-                    {{ look.label }}
-                </option>
-                <option value="none">{{ $t('Not monitored') }}</option>
-            </select>
+                    <DropdownMenuItem @select="machine = 'all'">
+                        {{ $t('All machines') }}
+                        <Check
+                            v-if="machine === 'all'"
+                            class="ml-auto size-3.5"
+                        />
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator v-if="machines.length" />
+                    <DropdownMenuItem
+                        v-for="{ id, name } in machines"
+                        :key="id"
+                        @select="machine = id"
+                    >
+                        {{ name }}
+                        <Check v-if="machine === id" class="ml-auto size-3.5" />
+                    </DropdownMenuItem>
+                </DropdownMenuContent>
+            </DropdownMenu>
+            <DropdownMenu>
+                <DropdownMenuTrigger as-child>
+                    <ToolbarButton
+                        icon="filter-fill"
+                        :label="statusLabel"
+                        :active="status !== 'all'"
+                        menu
+                    />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                    class="max-h-80 min-w-44 overflow-y-auto font-ui"
+                    align="start"
+                >
+                    <DropdownMenuItem @select="status = 'all'">
+                        {{ $t('All statuses') }}
+                        <Check
+                            v-if="status === 'all'"
+                            class="ml-auto size-3.5"
+                        />
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                        v-for="(look, value) in statusLook"
+                        :key="value"
+                        @select="status = value"
+                    >
+                        {{ look.label }}
+                        <Check
+                            v-if="status === value"
+                            class="ml-auto size-3.5"
+                        />
+                    </DropdownMenuItem>
+                    <DropdownMenuItem @select="status = 'none'">
+                        {{ $t('Not monitored') }}
+                        <Check
+                            v-if="status === 'none'"
+                            class="ml-auto size-3.5"
+                        />
+                    </DropdownMenuItem>
+                </DropdownMenuContent>
+            </DropdownMenu>
             <label
                 v-if="websiteMonitorSettings.canCreate && eligible.length"
-                class="flex items-center gap-2 text-sm sm:hidden"
+                class="flex items-center gap-2 text-[13px] text-fg-secondary sm:hidden"
             >
-                <input
-                    type="checkbox"
-                    class="size-4"
-                    :checked="allSelected"
+                <DashCheckbox
+                    :model-value="allSelected"
                     :indeterminate="chosen.length > 0 && !allSelected"
                     :disabled="running"
-                    @change="toggleAll"
+                    :label="$t('Select all')"
+                    @update:model-value="toggleAll"
                 />
                 {{ $t('Select all') }}
             </label>
             <div
                 v-if="chosen.length || running"
-                class="ml-auto flex items-center gap-2 text-sm"
+                class="ml-auto flex items-center gap-2"
                 aria-live="polite"
             >
-                <span>{{
+                <span class="text-[12px]/4 text-fg-muted tabular-nums">{{
                     running
                         ? progress
                         : $t(':count selected', {
@@ -317,6 +424,8 @@ async function monitorSelected() {
                           })
                 }}</span>
                 <DashButton
+                    size="sm"
+                    variant="primary"
                     :label="$t('Monitor selected websites')"
                     :loading="running"
                     :disabled="!websiteMonitorSettings.canCreate"
@@ -324,6 +433,7 @@ async function monitorSelected() {
                 />
                 <DashButton
                     v-if="!running"
+                    size="sm"
                     :label="$t('Cancel')"
                     @click="selected = []"
                 />
@@ -344,25 +454,58 @@ async function monitorSelected() {
         </div>
         <DashTable class="border-t border-edge">
             <template #head>
-                <DashTh first>
+                <DashTh
+                    first
+                    icon="globe-fill"
+                    sortable
+                    :sort-dir="sortDirOf('name')"
+                    @sort="toggleSort('name')"
+                >
                     <template v-if="websiteMonitorSettings.canCreate" #lead>
-                        <input
-                            type="checkbox"
-                            class="size-4"
-                            :aria-label="$t('Select all')"
-                            :checked="allSelected"
+                        <DashCheckbox
+                            :model-value="allSelected"
                             :indeterminate="chosen.length > 0 && !allSelected"
                             :disabled="running || !eligible.length"
-                            @change="toggleAll"
+                            :label="$t('Select all')"
+                            @update:model-value="toggleAll"
                         />
                     </template>
                     {{ $t('Name') }}
                 </DashTh>
-                <DashTh>{{ $t('Machine') }}</DashTh>
-                <DashTh>{{ $t('Website') }}</DashTh>
-                <DashTh>{{ $t('Source') }}</DashTh>
-                <DashTh>{{ $t('Monitor status') }}</DashTh>
-                <DashTh v-if="canManage" :width="156">{{
+                <DashTh
+                    icon="machines-fill"
+                    sortable
+                    :sort-dir="sortDirOf('machine')"
+                    @sort="toggleSort('machine')"
+                >
+                    {{ $t('Machine') }}
+                </DashTh>
+                <DashTh
+                    icon="open-fill"
+                    sortable
+                    :sort-dir="sortDirOf('url')"
+                    @sort="toggleSort('url')"
+                >
+                    {{ $t('Website') }}
+                </DashTh>
+                <DashTh
+                    icon="layers-fill"
+                    sortable
+                    :sort-dir="sortDirOf('source')"
+                    @sort="toggleSort('source')"
+                >
+                    {{ $t('Source') }}
+                </DashTh>
+                <DashTh
+                    icon="monitors-fill"
+                    sortable
+                    :sort-dir="sortDirOf('status')"
+                    :class="{ 'border-r-0!': !canManage }"
+                    @sort="toggleSort('status')"
+                >
+                    {{ $t('Monitor status') }}
+                </DashTh>
+                <DashTh v-if="canManage" :width="156" class="border-r-0!">{{
                     $t('Actions')
                 }}</DashTh>
             </template>
@@ -382,18 +525,16 @@ async function monitorSelected() {
             >
                 <DashTd first :height="56">
                     <template v-if="websiteMonitorSettings.canCreate" #lead>
-                        <input
-                            type="checkbox"
-                            class="size-4"
-                            :aria-label="$t('Select :name', { name: row.url })"
-                            :checked="
+                        <DashCheckbox
+                            :model-value="
                                 picked > 0 && picked === candidates.length
                             "
                             :indeterminate="
                                 picked > 0 && picked < candidates.length
                             "
                             :disabled="running || !candidates.length"
-                            @change="
+                            :label="$t('Select :name', { name: row.url })"
+                            @update:model-value="
                                 toggleGroup(
                                     candidates,
                                     picked !== candidates.length,
