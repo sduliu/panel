@@ -34,6 +34,7 @@ concurrency:
 jobs:
   label:
     name: Label pull requests
+    if: github.repository == 'serveroshq/panel'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

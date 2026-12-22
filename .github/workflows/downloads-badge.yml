@@ -18,6 +18,7 @@ concurrency:
 jobs:
   update:
     name: Update the count
+    if: github.repository == 'serveroshq/panel'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

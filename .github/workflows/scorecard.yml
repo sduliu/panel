@@ -15,7 +15,7 @@ jobs:
   analysis:
     name: Scorecard
     # Scorecard reads and publishes results for public repositories only.
-    if: ${{ !github.event.repository.private }}
+    if: ${{ github.repository == 'serveroshq/panel' && !github.event.repository.private }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
