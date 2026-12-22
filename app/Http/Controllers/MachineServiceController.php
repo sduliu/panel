@@ -35,6 +35,8 @@ use App\Support\Deploys\SiteSwitches;
 use App\Support\Files\FileJobs;
 use App\Support\Integrations\Cloudflare\CloudflareDns;
 use App\Support\Integrations\DockerHub\DockerHubApps;
+use App\Support\Integrations\OpenBao\SecretReferences;
+use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Integrations\Sentry\SentryReleases;
 use App\Support\Logs\LogStore;
 use App\Support\Machines\MachinePolicies;
@@ -82,13 +84,28 @@ class MachineServiceController extends Controller
             return redirect($workspace->url("/machines/{$machine->id}/services/app:{$found['app']}").($request->getQueryString() ? '?'.$request->getQueryString() : ''));
         }
 
+        $name = self::appName($found);
+        $deploy = AppVersionController::lastDeploy($machine, $found['name'] ?? null);
+        $web = $deploy === null && $name !== null && ($found['details']['compose_project'] ?? null) === "serveros-{$name}"
+            ? self::composeWebService($machine, $name, $service)
+            : null;
+        if ($web !== null && $web['key'] !== $found['key']) {
+            $found = $this->find($machine, $web['key']);
+        }
         $service = $found['key'];
 
         $range = array_key_exists((string) $request->query('range'), self::RANGES)
             ? (string) $request->query('range')
             : '1h';
         $seesConsole = Gate::allows('manageMachines', $workspace);
-        $deploy = AppVersionController::lastDeploy($machine, $found['name'] ?? null);
+        $domainDeploy = $deploy ?? $web['deploy'] ?? null;
+        $spec = $domainDeploy?->command['job'] ?? [];
+        $domain = $domainDeploy === null ? null : [
+            'service' => (string) $domainDeploy->service,
+            'port' => is_int($spec['port'] ?? null) ? $spec['port'] : null,
+            'https' => ($spec['https'] ?? true) !== false,
+            'domains' => $spec['domains'] ?? [],
+        ];
         $linked = self::linkedDatabase($workspace, $machine, $found, $deploy);
         $sites = is_string($found['app'] ?? null)
             ? [TrafficRollup::siteOf($found['app'])]
@@ -146,14 +163,12 @@ class MachineServiceController extends Controller
                         'createdAt' => $job->created_at?->toIso8601String(),
                     ];
                 }),
+            'composeDomain' => $deploy === null ? $domain : null,
             'app' => $deploy === null ? null : [
-                'service' => $deploy->service,
-                'port' => is_int($deploy->command['job']['port'] ?? null) ? $deploy->command['job']['port'] : null,
-                'https' => ($deploy->command['job']['https'] ?? true) !== false,
+                ...$domain,
                 'commit' => $deploy->command['job']['commit'] ?? null,
                 'fromUpload' => str_contains((string) ($deploy->command['job']['repo'] ?? ''), '/api/deploy-sources/'),
                 'repo' => str_contains((string) ($deploy->command['job']['repo'] ?? ''), '/api/deploy-sources/') ? null : ($deploy->command['job']['repo'] ?? null),
-                'domains' => $deploy->command['job']['domains'] ?? [],
                 'mentions' => AppVersionController::mentions($deploy),
                 'canMove' => AppDomainChange::possible((array) $deploy->command['job'], $workspace->id),
                 'deployedAt' => $deploy->created_at?->toIso8601String(),
@@ -163,6 +178,7 @@ class MachineServiceController extends Controller
                 'site' => SiteSwitches::props($machine, (string) $deploy->service, (array) ($deploy->command['job']['domains'] ?? [])),
                 'traffic' => SiteTraffic::state($machine, (string) $deploy->service, (array) ($deploy->command['job']['domains'] ?? [])),
                 'limits' => AppVersionController::limitsProps($machine, $deploy),
+                'secrets' => self::secretsProps($workspace, $machine, (string) $deploy->service),
                 'versions' => array_map(fn (array $v) => [
                     'id' => $v['job']->id,
                     'commit' => $v['commit'],
@@ -176,9 +192,9 @@ class MachineServiceController extends Controller
                 ], AppVersions::for($machine, $deploy->service)),
                 'variables' => app(AppSettings::class)->readApp($machine, (string) $deploy->service)['names'],
             ],
-            'deploy' => ($name = self::appName($found)) === null ? null : AppPage::props($machine, $name),
-            'deployHistory' => Inertia::defer(fn () => ($name = self::appName($found)) === null ? [] : AppDeploys::history($machine, $name, 20)->map(fn (DaemonJob $job) => AppDeploys::row($job))->values()->all()),
-            'cloudflare' => $deploy === null || ! app(CloudflareDns::class)->connected($workspace->id) ? null : Inertia::defer(fn () => app(CloudflareDns::class)->appProps($machine, (string) $deploy->service, (array) ($deploy->command['job']['domains'] ?? []))),
+            'deploy' => $name === null ? null : AppPage::props($machine, $name),
+            'deployHistory' => Inertia::defer(fn () => $name === null ? [] : AppDeploys::history($machine, $name, 20)->map(fn (DaemonJob $job) => AppDeploys::row($job))->values()->all()),
+            'cloudflare' => $domain === null || ! app(CloudflareDns::class)->connected($workspace->id) ? null : Inertia::defer(fn () => app(CloudflareDns::class)->appProps($machine, $domain['service'], (array) $domain['domains'])),
             'dockerHub' => $deploy === null || ImageDeploy::of((array) $deploy->command['job']) === null ? null : Inertia::defer(fn () => app(DockerHubApps::class)->props($machine, (string) $deploy->service, $seesConsole)),
             'sentry' => $deploy === null ? null : Inertia::defer(fn () => SentryReleases::props($machine, (string) $deploy->service, array_map(fn (array $v) => $v['commit'], AppVersions::for($machine, (string) $deploy->service)))),
             'siteTraffic' => self::siteTraffic($machine, $found),
@@ -196,6 +212,51 @@ class MachineServiceController extends Controller
                 'minutes' => ConsoleLock::MINUTES,
             ],
         ]);
+    }
+
+    /**
+     * The proxy sends requests to the host port that one Compose container publishes.
+     * A worker can come first in the inventory.
+     *
+     * @return array{key: string, deploy: DaemonJob}|null
+     */
+    private static function composeWebService(Machine $machine, string $name, string $service): ?array
+    {
+        $deploy = AppDeploys::currentCandidates($machine, $name)->where('state', 'succeeded')->first();
+        $spec = $deploy?->command['job'] ?? [];
+        $port = $spec['port'] ?? null;
+        if ($deploy === null || blank($spec['compose_file'] ?? null) || empty($spec['domains']) || ! is_int($port) || $port < 1) {
+            return null;
+        }
+
+        foreach (Placement::containers($machine, $name) as $container) {
+            $key = (string) ($container['key'] ?? '');
+            if (($container['details']['compose_project'] ?? null) === "serveros-{$name}"
+                && str_starts_with($key, 'docker:')
+                && ($service === "app:{$name}" || $service === $key)
+                && in_array($port, (array) ($container['ports'] ?? []), true)) {
+                return ['key' => $key, 'deploy' => $deploy];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The app's Secrets card, from the release that's live: after a rollback,
+     * its settings, not the last deploy's. Null without an OpenBao connected,
+     * and then the release isn't looked up at all.
+     *
+     * @return array{newer: list<string>, gone: list<string>, account: string|null}|null
+     */
+    private static function secretsProps(Workspace $workspace, Machine $machine, string $app): ?array
+    {
+        if (! SecretReferences::usedBy($workspace)) {
+            return null;
+        }
+        $release = AppNodes::liveRelease($machine, $app);
+
+        return $release === null ? null : SecretRotation::forApp($machine, $app, (array) ($release['spec']['env'] ?? []), $release['id']);
     }
 
     /**
@@ -765,7 +826,7 @@ class MachineServiceController extends Controller
                 'machine' => $resource->machine->name,
                 'sameMachine' => $resource->machine_id === $machine->id,
                 'logo' => $resource->template ?? (is_array($container) ? ($container['details']['image'] ?? null) : null),
-                'url' => is_array($container) ? $workspace->url("/machines/{$resource->machine_id}/services/".self::routeKey($resource->machine, $container)) : null,
+                'url' => is_array($container) ? $workspace->url("/machines/{$resource->machine_id}/services/".AppReleases::routeKey($resource->machine, $container)) : null,
             ];
         }
 
@@ -780,7 +841,7 @@ class MachineServiceController extends Controller
             'machine' => $machine->name,
             'sameMachine' => true,
             'logo' => (string) (($current['details']['image'] ?? null) ?? $current['name'] ?? ''),
-            'url' => $workspace->url("/machines/{$machine->id}/services/".self::routeKey($machine, $current)),
+            'url' => $workspace->url("/machines/{$machine->id}/services/".AppReleases::routeKey($machine, $current)),
         ];
     }
 
@@ -843,16 +904,8 @@ class MachineServiceController extends Controller
             'name' => ServiceLabels::for($machine, $service) ?? $name,
             'status' => is_string($service['status'] ?? null) ? $service['status'] : null,
             'logo' => $template ?? (is_string($service['details']['image'] ?? null) ? $service['details']['image'] : (string) ($service['name'] ?? '')),
-            'url' => $workspace->url("/machines/{$machine->id}/services/".self::routeKey($machine, $service)),
+            'url' => $workspace->url("/machines/{$machine->id}/services/".AppReleases::routeKey($machine, $service)),
         ];
-    }
-
-    /** @param  array<string, mixed>  $service */
-    private static function routeKey(Machine $machine, array $service): string
-    {
-        $release = AppReleases::parse($service['name'] ?? null);
-
-        return $release !== null && isset(AppReleases::live($machine)[$release['app']]) ? 'app:'.$release['app'] : (string) ($service['key'] ?? '');
     }
 
     /** @return array<string, string> */

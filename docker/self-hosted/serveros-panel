@@ -16,6 +16,8 @@
 #   serveros-panel schedule             write the cron for nightly and updater, at the time chosen in Settings › General
 #   serveros-panel setup-code           the code the web installer asks for, until it's set up
 #   serveros-panel domain <name> [email]  move the panel to another domain (point its A record here first)
+#   serveros-panel bind <address>       listen on one of the server's IP addresses only (the panel on 80 and 443, machines on 8443)
+#   serveros-panel bind all             listen on all of them again
 #   serveros-panel artisan <command>    run an artisan command in the panel
 #   serveros-panel restart | stop | start
 set -euo pipefail
@@ -28,7 +30,7 @@ fail() { printf 'serveros-panel: %s\n' "$*" >&2; exit 1; }
 
 # Help works before anything is installed.
 case "${1:-}" in
-    help|-h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    help|-h|--help) sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 
 [ -f "$DIR/compose.yaml" ] || fail "no install in $DIR (set SERVEROS_DIR if it's elsewhere)."
@@ -66,7 +68,7 @@ image_tag() {
 }
 
 semver_tag() {
-    printf '%s' "$1" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+    printf '%s' "$1" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.]+)?$'
 }
 
 env_value() {
@@ -148,22 +150,34 @@ ensure_split_port_compatible() {
 
 ensure_gateway_port_compatible() {
     # GATEWAY_PORT is also used in the advertised host:port, so it must stay numeric.
-    local supports="$1" port bind parsed host port_number
+    local supports_bind="$1" supports_publish="$2" port bind parsed host port_number
     port="$(env_value GATEWAY_PORT)"
     bind="$(env_value GATEWAY_BIND)"
     if parsed="$(split_host_port "$port" 2>/dev/null)"; then
         host="${parsed% *}"
         port_number="${parsed##* }"
-        if [ "$supports" != 1 ]; then
+        if [ "$supports_bind" != 1 ] && [ "$supports_publish" != 1 ]; then
             fail "GATEWAY_PORT=$port carries a bind address, but this image has no GATEWAY_BIND support. Use a newer image, or remove the bind restriction."
         fi
         if [ -n "$bind" ] && [ "$(host_key "$bind")" != "$(host_key "$host")" ]; then
             fail "GATEWAY_PORT is combined as $port, but GATEWAY_BIND is $bind. Use one form, or make the addresses match."
         fi
-        set_env GATEWAY_BIND "$host" || return
+        if [ "$supports_bind" = 1 ]; then
+            set_env GATEWAY_BIND "$host" || return
+        else
+            set_env GATEWAY_PUBLISH "$(combine_host_port "$host" "$port_number")" || return
+            [ -z "$bind" ] || set_env GATEWAY_BIND '' || return
+        fi
         set_env GATEWAY_PORT "$port_number" || return
-    elif [ -n "$bind" ] && [ "$supports" != 1 ]; then
-        fail "this image does not support GATEWAY_BIND. Use a newer image, or remove GATEWAY_BIND instead of exposing the gateway on all interfaces."
+    elif [ -n "$bind" ] && [ "$supports_bind" != 1 ]; then
+        if [ "$supports_publish" = 1 ]; then
+            [ -n "$port" ] || port=8443
+            printf '%s' "$port" | grep -qE '^[0-9]+$' || fail "GATEWAY_PORT must be a number when GATEWAY_BIND is set with this image."
+            set_env GATEWAY_PUBLISH "$(combine_host_port "$bind" "$port")" || return
+            set_env GATEWAY_BIND '' || return
+        else
+            fail "this image does not support GATEWAY_BIND. Use a newer image, or remove GATEWAY_BIND instead of exposing the gateway on all interfaces."
+        fi
     elif [ -n "$port" ] && ! printf '%s' "$port" | grep -qE '^[0-9]+$'; then
         fail "GATEWAY_PORT must be a number. Use [IPv6]:PORT bracket syntax, or better GATEWAY_BIND with a numeric GATEWAY_PORT."
     fi
@@ -171,16 +185,16 @@ ensure_gateway_port_compatible() {
 }
 
 adapt_port_config() {
-    local image_compose="$1" http_bind=0 https_bind=0 gateway_bind=0
+    local image_compose="$1" http_bind=0 https_bind=0 gateway_bind=0 gateway_publish=0
     printf '%s' "$image_compose" | grep -q 'HTTP_BIND:+' && http_bind=1
     printf '%s' "$image_compose" | grep -q 'HTTPS_BIND:+' && https_bind=1
     printf '%s' "$image_compose" | grep -q 'GATEWAY_BIND:+' && gateway_bind=1
+    printf '%s' "$image_compose" | grep -q 'GATEWAY_PUBLISH' && gateway_publish=1
     ensure_split_port_compatible HTTP_PORT HTTP_BIND 80 "$http_bind" || return
     ensure_split_port_compatible HTTPS_PORT HTTPS_BIND 443 "$https_bind" || return
-    ensure_gateway_port_compatible "$gateway_bind" || return
+    ensure_gateway_port_compatible "$gateway_bind" "$gateway_publish" || return
     return 0
 }
-
 
 stage_port_adaptation() {
     # Test every port change on a copy, then commit it atomically only after all pass.
@@ -207,7 +221,42 @@ stage_port_adaptation() {
     return 0
 }
 
+# An IPv6 address as ss and ip print it (RFC 5952: lower case, no leading
+# zeros, the longest run of zero groups as ::), so two spellings of one
+# address compare equal.
+ipv6_canonical() {
+    printf '%s\n' "$1" | awk '{
+        a = tolower($0); n = 0
+        if (index(a, "::")) {
+            left = substr(a, 1, index(a, "::") - 1); right = substr(a, index(a, "::") + 2)
+            nl = left == "" ? 0 : split(left, L, ":"); nr = right == "" ? 0 : split(right, R, ":")
+            for (i = 1; i <= nl; i++) g[++n] = L[i]
+            for (i = 1; i <= 8 - nl - nr; i++) g[++n] = "0"
+            for (i = 1; i <= nr; i++) g[++n] = R[i]
+        } else {
+            n = split(a, g, ":")
+        }
+        for (i = 1; i <= n; i++) { sub(/^0+/, "", g[i]); if (g[i] == "") g[i] = "0" }
+        best = 0; start = 0; run = 0
+        for (i = 1; i <= n; i++) {
+            if (g[i] == "0") { run++; if (run > best) { best = run; start = i - run + 1 } } else run = 0
+        }
+        out = ""
+        if (best >= 2) {
+            for (i = 1; i < start; i++) out = out (i > 1 ? ":" : "") g[i]
+            out = out "::"
+            for (i = start + best; i <= n; i++) out = out g[i] (i < n ? ":" : "")
+        } else {
+            for (i = 1; i <= n; i++) out = out (i > 1 ? ":" : "") g[i]
+        }
+        print out
+    }'
+}
 
+unset_env() {
+    # unset_env KEY: remove its line from .env.
+    sed -i "/^$1=/d" .env
+}
 wait_healthy() {
     local tries=0
     until compose exec -T web curl -fsS http://127.0.0.1:8081/up >/dev/null 2>&1; do
@@ -317,7 +366,11 @@ restore() {
     fi
     compose stop queue scheduler gateway web
     compose up -d db redis
-    compose exec -T db pg_restore -U serveros -d serveros --clean --if-exists --no-owner < "$source/database.dump"
+    # Check the archive before removing tables that newer migrations added.
+    compose exec -T db pg_restore --list < "$source/database.dump" > /dev/null
+    compose exec -T db psql -U serveros -d postgres -v ON_ERROR_STOP=1 \
+        -c 'DROP DATABASE IF EXISTS serveros' -c 'CREATE DATABASE serveros'
+    compose exec -T db pg_restore -U serveros -d serveros --no-owner < "$source/database.dump"
     compose run --rm --no-deps -T --entrypoint sh web -c 'tar xzf - -C /app' < "$source/storage.tar.gz"
     compose up -d
     wait_healthy
@@ -381,7 +434,7 @@ finish_update() {
 }
 
 updater() {
-    local claim id version current tag=""
+    local claim id version running
     exec 9>"$DIR/.updater.lock"
     flock -n 9 || return 0
     claim="$(compose exec -T web php artisan panel:update-claim 2>/dev/null | tr -d '\r' | tail -n1)" || return 0
@@ -392,21 +445,15 @@ updater() {
     fi
     id="${claim%% *}"
     version="${claim#* }"
-    case "$id$version" in
-        *[!0-9A-Za-z.-]*) return 0 ;;
-    esac
-    current="$(image)"
+    [[ "$id" =~ ^[0-9]+$ && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || return 0
     say "$(date -u '+%F %T') Updating to $version, as asked for in the panel"
-    case "${current##*/}" in
-        *:*) tag="${current##*:}" ;;
-    esac
-    if [ -n "$tag" ] && [ "$tag" != latest ]; then
-        set -- upgrade "$version"
-    else
-        set -- upgrade
-    fi
-    if "$0" "$@"; then
-        finish_update "$id"
+    if "$0" upgrade "$version"; then
+        running="$(compose exec -T web cat /app/VERSION 2>/dev/null | tr -d '[:space:]')" || running=''
+        if [ "$running" = "$version" ]; then
+            finish_update "$id"
+        else
+            finish_update "$id" --failed="The panel is running ${running:-an unknown version}. Expected $version."
+        fi
         return 0
     fi
     finish_update "$id" --failed="The update stopped partway. See /var/log/serveros-panel-update.log on the server."
@@ -439,15 +486,18 @@ pull_images() {
 }
 
 upgrade() {
-    local version="${1:-}" current target tag candidate
+    local version="${1:-}" current target base tag candidate moving=0
     current="$(image)"
     target="$current"
     if [ -n "$version" ]; then
-        candidate="${current%:*}:${version#v}"
+        base="$current"
+        [[ "${base##*/}" != *:* ]] || base="${base%:*}"
+        candidate="$base:${version#v}"
         tag="$(image_tag)"
         if [ -n "$tag" ] && [ "$tag" != latest ] && ! semver_tag "$tag" \
             && ! docker image inspect "$candidate" >/dev/null 2>&1 \
             && ! docker manifest inspect "$candidate" >/dev/null 2>&1; then
+            moving=1
             say "No $candidate yet; pulling the latest $current instead. The update finishes only when that image carries $version."
         else
             target="$candidate"
@@ -456,21 +506,29 @@ upgrade() {
     say "Backing up first"
     backup quiet
     pull_images "$target"
-    if [ -n "$version" ]; then
+    if [ "$moving" = 1 ]; then
         local pulled
         pulled="$(docker run --rm --entrypoint cat "$target" /app/VERSION 2>/dev/null || true)"
         [ "$pulled" = "${version#v}" ] || fail "$target carries $pulled, not ${version#v}. Build or publish that image first; nothing was restarted."
     fi
-    # The compose file and this script come with the image, so they match it.
+    # Read both files before changing the image pin or replacing either file.
+    if ! docker run --rm --entrypoint cat "$target" /app/docker/self-hosted/compose.yaml > compose.yaml.new; then
+        rm -f compose.yaml.new
+        fail "couldn't read the compose file from $target. Nothing changed: .env still names $(image)."
+    fi
+    if ! docker run --rm --entrypoint cat "$target" /app/docker/self-hosted/serveros-panel > /usr/local/bin/serveros-panel.new; then
+        rm -f compose.yaml.new /usr/local/bin/serveros-panel.new
+        fail "couldn't read the script from $target. Nothing changed: .env still names $(image)."
+    fi
+    chmod +x /usr/local/bin/serveros-panel.new
     local image_compose
-    image_compose="$(docker run --rm --entrypoint cat "$target" /app/docker/self-hosted/compose.yaml)"
+    image_compose="$(cat compose.yaml.new)"
     stage_port_adaptation "$image_compose"
     if [ "$target" != "$current" ]; then
         set_env SERVEROS_IMAGE "$target"
     fi
-    printf '%s\n' "$image_compose" > compose.yaml.new && mv compose.yaml.new compose.yaml
-    docker run --rm --entrypoint cat "$(image)" /app/docker/self-hosted/serveros-panel > /usr/local/bin/serveros-panel.new \
-        && chmod +x /usr/local/bin/serveros-panel.new && mv /usr/local/bin/serveros-panel.new /usr/local/bin/serveros-panel
+    mv compose.yaml.new compose.yaml
+    mv /usr/local/bin/serveros-panel.new /usr/local/bin/serveros-panel
     if grep -q requirepass compose.yaml && ! grep -q '^REDIS_PASSWORD=.' .env; then
         set_env REDIS_PASSWORD "$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     fi
@@ -505,6 +563,76 @@ domain() {
     printf '%s\n' "Everyone signs in again there. Machines connected before this used the old name: if one shows offline, connect it again from Machines > Connect machine."
 }
 
+bind_address() {
+    # Keeps the panel (80 and 443) and the gateway (8443) to one of the
+    # server's addresses, as the install script's --bind does, or on all of
+    # them again. Behind a tunnel the panel is on 127.0.0.1 already, so only
+    # the gateway moves. If the containers don't start on the new address,
+    # the old settings are put back.
+    local address="${1:-}" on http https gateway tunnel=0
+    address="${address#[}"
+    address="${address%]}"
+    [ -n "$address" ] || fail "give the address, like: serveros-panel bind 203.0.113.10 (or serveros-panel bind all)"
+    grep -q GATEWAY_PUBLISH compose.yaml || fail "this install is older than bind. Run serveros-panel upgrade latest first, then this again."
+    current_value() { grep -E "^$1=" .env | tail -n1 | cut -d= -f2- || true; }
+    port_of() { local port="${1##*:}"; printf '%s' "${port:-$2}"; }
+    http="$(port_of "$(current_value HTTP_PORT)" 80)"
+    https="$(port_of "$(current_value HTTPS_PORT)" 443)"
+    gateway="$(port_of "$(current_value GATEWAY_PORT)" 8443)"
+    [ -z "$(current_value SERVEROS_TUNNEL)" ] || tunnel=1
+
+    if [ "$address" != all ]; then
+        printf '%s' "$address" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9A-Fa-f]{0,4}(:[0-9A-Fa-f]{0,4}){2,7}$' \
+            || fail "\"$address\" isn't an IP address. Give one of this server's, like: serveros-panel bind 203.0.113.10"
+        case "$address" in *:*) address="$(ipv6_canonical "$address")" ;; esac
+        case "$address" in
+            0.0.0.0|::) fail "to listen on all addresses, run: serveros-panel bind all" ;;
+        esac
+        if command -v ip >/dev/null 2>&1 && ! ip -o addr show | awk '{print $4}' | sed 's#/.*##' | grep -qixF "$address"; then
+            fail "this server doesn't have the address $address. ip addr lists the ones it has."
+        fi
+    fi
+
+    cp -p .env .env.before-bind
+    if [ "$address" = all ]; then
+        unset_env SERVEROS_BIND
+        unset_env GATEWAY_PUBLISH
+        unset_env GATEWAY_BIND
+        if [ "$tunnel" = 0 ]; then
+            unset_env HTTP_BIND
+            unset_env HTTPS_BIND
+            if [ "$http" = 80 ]; then unset_env HTTP_PORT; else set_env HTTP_PORT "$http"; fi
+            if [ "$https" = 443 ]; then unset_env HTTPS_PORT; else set_env HTTPS_PORT "$https"; fi
+        fi
+    else
+        on="$address"
+        case "$address" in *:*) on="[$address]" ;; esac
+        unset_env GATEWAY_BIND
+        set_env SERVEROS_BIND "$address"
+        if [ "$tunnel" = 0 ]; then
+            unset_env HTTP_BIND
+            unset_env HTTPS_BIND
+            set_env HTTP_PORT "$on:$http"
+            set_env HTTPS_PORT "$on:$https"
+        fi
+        set_env GATEWAY_PUBLISH "$on:$gateway"
+    fi
+
+    if [ "$address" = all ]; then say "Restarting on every address"; else say "Restarting on $address"; fi
+    if ! compose up -d --remove-orphans; then
+        mv .env.before-bind .env
+        compose up -d --remove-orphans || true
+        fail "the panel couldn't listen on $address (is something else using a port there?), so it's back on its old settings."
+    fi
+    rm -f .env.before-bind
+    wait_healthy
+    if [ "$address" = all ]; then
+        say "The panel listens on all of this server's addresses again."
+    else
+        say "The panel listens on $address only now. Point your domain's record at it."
+    fi
+}
+
 command="${1:-status}"
 shift || true
 case "$command" in
@@ -520,6 +648,7 @@ case "$command" in
     schedule) schedule ;;
     setup-code) compose exec -T web php artisan install:code "$@" ;;
     domain) domain "$@" ;;
+    bind) bind_address "$@" ;;
     artisan)
         # With something piped in (a password, say) there's no terminal to give it.
         if [ -t 0 ] && [ -t 1 ]; then compose exec web php artisan "$@"; else compose exec -T web php artisan "$@"; fi ;;

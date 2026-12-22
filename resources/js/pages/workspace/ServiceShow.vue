@@ -59,6 +59,7 @@ import ServiceCharts from '@/components/service/ServiceCharts.vue';
 import ServiceConsole from '@/components/service/ServiceConsole.vue';
 import ServiceDeploys from '@/components/service/ServiceDeploys.vue';
 import ServiceImage from '@/components/service/ServiceImage.vue';
+import ServiceSecrets from '@/components/service/ServiceSecrets.vue';
 import ServiceDetails from '@/components/service/ServiceDetails.vue';
 import ServiceDomain from '@/components/service/ServiceDomain.vue';
 import type {
@@ -74,6 +75,7 @@ import type {
     LinkedDatabase,
     LogSummary,
     ServiceApp,
+    ServiceDomainInfo,
     ServiceStack,
     ServiceUsage as Usage,
     UsagePoint,
@@ -160,6 +162,7 @@ const props = defineProps<{
         minutes: number;
     };
     app: ServiceApp | null;
+    composeDomain: ServiceDomainInfo | null;
     deploy?: AppDeploy | null;
     deployHistory?: DeployRow[];
     siteTraffic: ExistingSitesTrafficProps | null;
@@ -216,6 +219,15 @@ const appArgs = computed(() => ({
     ...machineArgs.value,
     service: props.app?.service ?? '',
 }));
+const composeDomains = computed(() => props.composeDomain?.domains.join(','));
+watch(composeDomains, () => router.reload({ only: ['cloudflare'] }));
+
+const domainCloudflare = computed(() => {
+    if (props.app) return props.cloudflare;
+    const hosts = props.cloudflare?.domains.map((entry) => entry.hostname);
+    return hosts?.join(',') === composeDomains.value ? props.cloudflare : null;
+});
+
 const machineUrl = computed(
     () => onWorkspace(machinesRoutes.show(machineArgs.value)).url,
 );
@@ -480,6 +492,7 @@ function poll(): void {
                     'jobs',
                     'machine',
                     'app',
+                    'composeDomain',
                     'usage',
                     ...(deployState.value ? ['deploy'] : []),
                 ],
@@ -1759,7 +1772,7 @@ onBeforeUnmount(() => {
                     :websites="websites"
                     :website-monitor-settings="websiteMonitorSettings"
                     :service-name="displayName"
-                    :app="app"
+                    :app="app ?? composeDomain"
                     :sites="siteTraffic?.sites"
                     :serves="siteTraffic?.role === 'server'"
                     :ports="service.ports"
@@ -1767,7 +1780,7 @@ onBeforeUnmount(() => {
                     :machine-id="machine.id!"
                     :can-manage="canManage"
                     :online="online"
-                    :cloudflare="cloudflare"
+                    :cloudflare="domainCloudflare"
                     @change="openMove"
                     @site="siteOpen = true"
                     @cloudflare="router.reload({ only: ['cloudflare'] })"
@@ -1792,6 +1805,18 @@ onBeforeUnmount(() => {
                     :app="app.service"
                     :can-manage="canManage"
                     :online="online"
+                />
+                <ServiceSecrets
+                    v-if="
+                        app?.secrets?.newer.length || app?.secrets?.gone.length
+                    "
+                    :secrets="app.secrets"
+                    :can-manage="canManage"
+                    :can-redeploy="
+                        online && working === null && hasPlan && !!liveVersion
+                    "
+                    :redeploying="redeploying"
+                    @redeploy="redeploy"
                 />
                 <ServiceVariables
                     :variables="app?.variables ?? null"
