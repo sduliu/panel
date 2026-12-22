@@ -100,9 +100,25 @@ jobs:
           EXPECTED_VERSION: ${{ steps.meta.outputs.version }}
         run: bash .github/scripts/smoke-community-image.sh "$IMAGE_TAG" "$EXPECTED_VERSION"
       - name: Push checked architecture image
-        env:
-          IMAGE_TAG: ${{ steps.meta.outputs.tag }}
-        run: docker push "$IMAGE_TAG"
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/self-hosted/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          tags: ${{ steps.meta.outputs.tag }}
+          build-args: SERVEROS_VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha,scope=community-${{ matrix.arch }}
+          provenance: false
+          sbom: false
+          labels: |
+            org.opencontainers.image.title=ServerOS community panel with Chinese
+            org.opencontainers.image.description=Community build from the public ServerOS source, with Simplified Chinese. No commercial panel-ee package.
+            org.opencontainers.image.source=https://github.com/sduliu/panel
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            com.serveros.edition=community
 
   publish:
     name: Publish multi-architecture image
