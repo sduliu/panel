@@ -19,6 +19,8 @@ declare module '@inertiajs/core' {
         sharedPageProps: {
             name: string;
             appUrl: string;
+            /** True on a self-hosted panel, false on serveros.com. */
+            selfHostedEdition: boolean;
             dashboardUrl: string;
             statusUrl: string | null;
             brand: {
@@ -49,6 +51,8 @@ declare module '@inertiajs/core' {
             workspaceAccess: WorkspaceAccess | null;
             workspaceBase?: string | null;
             sidebarOpen: boolean;
+            /** The new dashboard's phone layout (SERVEROS_MOBILE). */
+            mobileLayout?: boolean;
             [key: string]: unknown;
         };
     }

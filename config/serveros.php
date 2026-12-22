@@ -26,6 +26,11 @@ return [
     // true, false, or "staff": only the panel's admins, to try moves on real machines first.
     'moves' => env('SERVEROS_MOVES', false),
 
+    // The new dashboard's phone layout (tab bar, phone header, pull to refresh, the offline
+    // bar), the groundwork for the iOS and Android apps. Off unless SERVEROS_MOBILE is set:
+    // true, false, or "staff" for the panel's admins only, to try it on real phones first.
+    'mobile' => env('SERVEROS_MOBILE', false),
+
     // Self-hosted behind a Cloudflare Tunnel (SERVEROS_TUNNEL=cloudflare):
     // cloudflared hands the panel plain HTTP from inside the server, so the
     // visitor's address comes from Cloudflare's headers.
@@ -52,7 +57,7 @@ return [
 
     'updates' => [
         'version_file' => base_path('VERSION'),
-        'feed_url' => env('SERVEROS_UPDATE_FEED_URL', 'https://api.github.com/repos/serveroshq/panel/releases/latest'),
+        'feed_url' => env('SERVEROS_UPDATE_FEED_URL', 'https://api.github.com/repos/serveroshq/panel/releases?per_page=100'),
     ],
 
     // The card on a self-hosted install's home page asking its admins to
@@ -96,4 +101,7 @@ return [
     'workflow_outside_emails_per_day' => (int) env('SERVEROS_WORKFLOW_OUTSIDE_EMAILS_PER_DAY', 200),
 
     'legacy_admin_emails' => (string) env('SERVEROS_ADMIN_EMAILS', ''),
+
+    // How long a log search reads before it stops and offers to go on.
+    'log_search_budget_ms' => (int) env('SERVEROS_LOG_SEARCH_BUDGET_MS', 2500),
 ];

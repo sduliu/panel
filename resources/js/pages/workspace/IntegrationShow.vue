@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SideRail from '@/components/workspace/SideRail.vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { Plus } from '@lucide/vue';
 import { trans } from 'laravel-vue-i18n';
@@ -43,10 +44,7 @@ import type { BackupStorageAccount } from '@/components/integrations/storage';
 import { STORAGE_PROVIDERS } from '@/components/integrations/storage';
 import { isAiAccount } from '@/components/integrations/ai';
 import ChatAccount from '@/components/integrations/ChatAccount.vue';
-import type {
-    SlackAccount,
-    TeamsAccount,
-} from '@/components/integrations/chat';
+import type { ChatAccountProps } from '@/components/integrations/chat';
 import ImportServerDialog from '@/components/integrations/ImportServerDialog.vue';
 import IntegrationLogo from '@/components/integrations/IntegrationLogo.vue';
 import type {
@@ -628,12 +626,11 @@ const fieldClass =
                 <ChatAccount
                     v-if="
                         (integration.provider === 'slack' ||
-                            integration.provider === 'teams') &&
+                            integration.provider === 'teams' ||
+                            integration.provider === 'discord') &&
                         account !== null
                     "
-                    :account="
-                        account as SlackAccount | TeamsAccount | undefined
-                    "
+                    :account="account as ChatAccountProps | undefined"
                     :integration-id="integration.id"
                     :disabled="failing"
                 />
@@ -731,9 +728,7 @@ const fieldClass =
                 </DashTray>
             </div>
 
-            <aside
-                class="flex w-full shrink-0 flex-col gap-[22px] border-edge-tabs p-5 max-xl:border-t-[0.5px] xl:w-[316px] xl:border-l-[0.5px]"
-            >
+            <SideRail>
                 <section
                     class="flex flex-col gap-2.5"
                     :aria-label="$t('Account')"
@@ -885,7 +880,7 @@ const fieldClass =
                         />
                     </div>
                 </section>
-            </aside>
+            </SideRail>
         </div>
     </div>
 

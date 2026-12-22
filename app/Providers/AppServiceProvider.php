@@ -5,6 +5,7 @@ namespace App\Providers;
 use App\Console\Dev\DevAgents;
 use App\Console\Dev\DevDaemon;
 use App\Console\Dev\DevNode;
+use App\Events\EmailUnsubscribed;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\SetLocale;
 use App\Listeners\RecordAccountEvents;
@@ -32,9 +33,13 @@ use App\Support\Extensions\NoTrialCards;
 use App\Support\Extensions\Prices;
 use App\Support\Extensions\TrialCards;
 use App\Support\GitHub\StoredGitHubApp;
+use App\Support\Health\PanelHealth;
+use App\Support\Heartbeat;
 use App\Support\Licensing\CommunityLicense;
 use App\Support\Mail\BrandMail;
 use App\Support\Mail\MailHealth;
+use App\Support\Mail\MarketingEmails;
+use App\Support\Mcp\McpAnalytics;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Events\CurrentDeviceLogout;
 use Illuminate\Auth\Events\Login;
@@ -46,10 +51,12 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
 use Illuminate\Mail\Events\MessageSent;
 use Illuminate\Notifications\Messages\MailMessage;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\ServiceProvider;
@@ -76,6 +83,7 @@ class AppServiceProvider extends ServiceProvider
         $this->app->singleton(Extensions::class);
         $this->app->singleton(LoadBalancerProviders::class);
         $this->app->scoped(StoredGitHubApp::class);
+        $this->app->scoped(McpAnalytics::class);
         $this->app->singletonIf(TrialCards::class, NoTrialCards::class);
         $this->app->singletonIf(Billing::class, NoBilling::class);
         $this->app->singletonIf(AgentHosting::class, NoAgentHosting::class);
@@ -101,6 +109,28 @@ class AppServiceProvider extends ServiceProvider
         }
 
         Event::listen(MessageSent::class, fn () => MailHealth::sent());
+
+        // Unsubscribing from every email ends a yes to ServerOS's updates and offers too.
+        Event::listen(EmailUnsubscribed::class, fn (EmailUnsubscribed $event) => User::query()
+            ->whereRaw('lower(email) = ?', [$event->email])->whereNotNull('marketing_emails_at')
+            ->each(function (User $user): void {
+                MarketingEmails::set($user, false, 'unsubscribe');
+            }));
+
+        // Check even on an empty queue. queue:listen uses queue:work --once,
+        // which skips Looping, so Settings also checks the scheduler.
+        Queue::looping(function (): void {
+            if (! Edition::selfHosted()) {
+                return;
+            }
+
+            rescue(function (): void {
+                if (Cache::add('panel-health:check-scheduler', true, 300)
+                    && (Heartbeat::Scheduler->monitoredStatus()['ok'] ?? true) === false) {
+                    PanelHealth::warnAdmins('panel.scheduler_stopped');
+                }
+            });
+        });
 
         Event::listen(Login::class, function (Login $event): void {
             if (RecordAccountEvents::signInMethod(request()->route()?->getName()) === null) {
