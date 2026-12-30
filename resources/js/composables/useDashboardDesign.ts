@@ -5,26 +5,31 @@ import { trans } from 'laravel-vue-i18n';
 import { toast } from '@/lib/toast';
 import { update } from '@/routes/dashboard-design';
 
-/** The classic dashboard, or the new one that matches the website. */
-export type DashboardDesign = 'classic' | 'new';
+/**
+ * The classic dashboard, the new one that matches the website, or next: flat, with cards and a
+ * side column on Home.
+ */
+export type DashboardDesign = 'classic' | 'new' | 'next';
 
 const pending = ref<DashboardDesign | null>(null);
+
+function stored(value: unknown): DashboardDesign {
+    return value === 'new' || value === 'next' ? value : 'classic';
+}
 
 export function useDashboardDesign(): {
     design: ComputedRef<DashboardDesign>;
     isNew: ComputedRef<boolean>;
+    isNext: ComputedRef<boolean>;
     setDesign: (value: DashboardDesign) => void;
 } {
     const page = usePage();
 
     const design = computed<DashboardDesign>(
-        () =>
-            pending.value ??
-            (page.props.auth?.user?.dashboard_design === 'new'
-                ? 'new'
-                : 'classic'),
+        () => pending.value ?? stored(page.props.auth?.user?.dashboard_design),
     );
     const isNew = computed(() => design.value === 'new');
+    const isNext = computed(() => design.value === 'next');
 
     function setDesign(value: DashboardDesign): void {
         if (value === design.value) {
@@ -44,7 +49,9 @@ export function useDashboardDesign(): {
                     toast.success(
                         value === 'new'
                             ? trans('You’re on the new dashboard')
-                            : trans('You’re back on the classic dashboard'),
+                            : value === 'next'
+                              ? trans('You’re on the next dashboard')
+                              : trans('You’re back on the classic dashboard'),
                         {
                             action: {
                                 label: trans('Undo'),
@@ -59,5 +66,5 @@ export function useDashboardDesign(): {
         );
     }
 
-    return { design, isNew, setDesign };
+    return { design, isNew, isNext, setDesign };
 }

@@ -76,7 +76,7 @@ const OWN_HEADER = ['workspace/AgentTaskShow'];
 
 const page = usePage();
 const shell = useDashShell();
-const { isNew: paneled } = useDashboardDesign();
+const { isNew: paneled, isNext: flat } = useDashboardDesign();
 const { hidden: railHidden } = useShellRail();
 const { switchingTo } = useWorkspaceSwitch();
 const { loading: pageLoading, shape: pageShape } = usePageLoading();
@@ -200,10 +200,17 @@ function markDesign(on: boolean): void {
     document.documentElement.classList.toggle('dash-new', on);
 }
 
+// The next dashboard's colours and type hang off <html> the same way.
+function markNext(on: boolean): void {
+    document.documentElement.classList.toggle('dash-next', on);
+}
+
 watch(paneled, markDesign);
+watch(flat, markNext);
 
 onMounted(() => {
     markDesign(paneled.value);
+    markNext(flat.value);
     window.addEventListener('keydown', onShortcut);
     desktopQuery = window.matchMedia('(min-width: 64rem)');
     syncDesktop();
@@ -218,6 +225,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
     cancelAssistantFocus?.();
     markDesign(false);
+    markNext(false);
     document.documentElement.classList.remove('mobile-ui');
     window.removeEventListener('keydown', onShortcut);
     desktopQuery?.removeEventListener('change', syncDesktop);

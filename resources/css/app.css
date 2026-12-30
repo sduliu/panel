@@ -4557,3 +4557,274 @@ html:has(.au) body {
         background: var(--color-edge-strong);
     }
 }
+
+/*
+ * The next dashboard: flat, in Inter, one near-black (#1c1c1c) with white laid over it at a few
+ * strengths for cards, lines and text, black or white for the main button, and soft blue and
+ * violet for what's selected. Set on <html> like the new dashboard, at the same weight, so a
+ * workspace's own theme still wins.
+ */
+.dash-next {
+    --font-ui: Inter, ui-sans-serif, system-ui, sans-serif;
+
+    /* Home's figure cards keep their pale blue and violet, with ink type, in both modes. */
+    --dash-next-card-a: #e3f5ff;
+    --dash-next-card-b: #e5ecf6;
+    --dash-next-card-ink: #1c1c1c;
+    --dash-next-card-red: #e03535;
+    --dash-next-card-blue: #3b8fd1;
+
+    --dash-fg-primary: #1c1c1c;
+    --dash-fg-secondary: #333333;
+    --dash-fg-tertiary: #606060;
+    --dash-fg-muted: #8d8d8d;
+    --dash-fg-faint: #b3b3b3;
+
+    --dash-bg-sidebar: #ffffff;
+    --dash-bg-ground: #ffffff;
+    --dash-bg-main: #ffffff;
+    --dash-bg-canvas: #ffffff;
+    --dash-bg-card: #f7f9fb;
+    --dash-bg-card-footer: #f2f4f7;
+    --dash-bg-raised: rgb(28 28 28 / 0.05);
+    --dash-bg-hover: rgb(28 28 28 / 0.05);
+    --dash-bg-well: #f7f9fb;
+    --dash-bg-field: rgb(28 28 28 / 0.05);
+    --dash-bg-field-readonly: rgb(28 28 28 / 0.03);
+    --dash-bg-control: #ffffff;
+    --dash-bg-tile: #e5ecf6;
+    --dash-bg-badge: rgb(28 28 28 / 0.05);
+    --dash-bg-checkbox: #ffffff;
+    --dash-bg-avatar: #e5ecf6;
+    --dash-bg-pill: rgb(28 28 28 / 0.05);
+    --dash-bg-tray: #f7f9fb;
+    --dash-bg-tray-panel: #f7f9fb;
+
+    --dash-edge: rgb(28 28 28 / 0.1);
+    --dash-edge-cell: rgb(28 28 28 / 0.1);
+    --dash-edge-tabs: rgb(28 28 28 / 0.1);
+    --dash-edge-card: rgb(28 28 28 / 0.1);
+    --dash-edge-row: rgb(28 28 28 / 0.1);
+    --dash-edge-control: rgb(28 28 28 / 0.2);
+    --dash-edge-field: rgb(28 28 28 / 0.1);
+    --dash-edge-strong: rgb(28 28 28 / 0.2);
+    --dash-edge-tray: rgb(28 28 28 / 0.1);
+    --dash-edge-tray-panel: rgb(28 28 28 / 0.1);
+    --dash-tray-panel-lip: transparent;
+    --dash-edge-tile: rgb(28 28 28 / 0.2);
+    --dash-edge-checkbox: rgb(28 28 28 / 0.2);
+    --dash-edge-checkbox-hover: rgb(28 28 28 / 0.4);
+    --dash-edge-panel: rgb(28 28 28 / 0.1);
+    --dash-tree: rgb(28 28 28 / 0.1);
+    --dash-underline: #1c1c1c;
+
+    /* The main button is the ink; the accent (selection, focus) is the kit's violet. */
+    --dash-blue: #95a4fc;
+    --dash-blue-text: #ffffff;
+    --dash-blue-from: #1c1c1c;
+    --dash-blue-to: #1c1c1c;
+    --dash-blue-hover-from: #333333;
+    --dash-blue-hover-to: #333333;
+    --dash-button-text: #1c1c1c;
+    --dash-button-from: rgb(28 28 28 / 0.05);
+    --dash-button-to: rgb(28 28 28 / 0.05);
+    --dash-button-hover-from: rgb(28 28 28 / 0.1);
+    --dash-button-hover-to: rgb(28 28 28 / 0.1);
+    --dash-button-shadow: 0 0 #0000;
+    --dash-button-inset: 0 0 #0000;
+
+    --dash-live: #4aa785;
+    --dash-deploying: #59a8d4;
+    /* The kit's yellow is too light to read on white, so a darker one in light mode. */
+    --dash-pending: #c98a12;
+    --dash-down: #ff4747;
+    --dash-stopped: #8d8d8d;
+
+    --dash-shadow-card: 0 0 #0000;
+    --dash-shadow-badge: 0 0 #0000;
+    --dash-shadow-tile: 0 0 #0000;
+    --dash-shadow-field: 0 0 #0000;
+    --dash-shadow-panel: 0 0 #0000;
+    --dash-ground-hover: rgb(28 28 28 / 0.05);
+
+    --ds-primary-bg: #1c1c1c;
+    --ds-primary-bg-hover: #333333;
+    --ds-primary-border: transparent;
+    --ds-primary-border-hover: transparent;
+    --ds-primary-text: #ffffff;
+    --ds-frame: #ffffff;
+    --ds-panel: #ffffff;
+    --ds-card: #f7f9fb;
+    --ds-field: #ffffff;
+    --ds-subtle: #f7f9fb;
+    --ds-hover: rgb(28 28 28 / 0.05);
+    --ds-row-hover: rgb(28 28 28 / 0.03);
+    --ds-active: rgb(28 28 28 / 0.1);
+    --ds-divider: rgb(28 28 28 / 0.1);
+    --ds-border: rgb(28 28 28 / 0.1);
+    --ds-border-strong: rgb(28 28 28 / 0.15);
+    --ds-border-stronger: rgb(28 28 28 / 0.2);
+    --ds-border-hover: rgb(28 28 28 / 0.3);
+    --ds-border-focus: rgb(28 28 28 / 0.4);
+    --ds-text: #1c1c1c;
+    --ds-text-strong: #1c1c1c;
+    --ds-text-secondary: #333333;
+    --ds-text-muted: #8d8d8d;
+    --ds-text-faint: #a4a4a4;
+    --ds-text-subtle: #b3b3b3;
+    --ds-ring: #95a4fc;
+    --ds-panel-ring: rgb(28 28 28 / 0.1);
+    --ds-modal-bg: #ffffff;
+}
+
+/* In dark, the kit's "white at 5%, 10%, 20%" over #1c1c1c: #272727, #333333, #494949. */
+.dash-next:where(.dark) {
+    --dash-fg-primary: #ffffff;
+    --dash-fg-secondary: #d2d2d2;
+    --dash-fg-tertiary: #a4a4a4;
+    --dash-fg-muted: #777777;
+    --dash-fg-faint: #5f5f5f;
+
+    --dash-bg-sidebar: #1c1c1c;
+    --dash-bg-ground: #1c1c1c;
+    --dash-bg-main: #1c1c1c;
+    --dash-bg-canvas: #1c1c1c;
+    --dash-bg-card: #272727;
+    --dash-bg-card-footer: #232323;
+    --dash-bg-raised: rgb(255 255 255 / 0.1);
+    --dash-bg-hover: rgb(255 255 255 / 0.05);
+    --dash-bg-well: #181818;
+    --dash-bg-field: rgb(255 255 255 / 0.1);
+    --dash-bg-field-readonly: rgb(255 255 255 / 0.05);
+    --dash-bg-control: #272727;
+    --dash-bg-tile: #333333;
+    --dash-bg-badge: rgb(255 255 255 / 0.1);
+    --dash-bg-checkbox: #1c1c1c;
+    --dash-bg-avatar: #333333;
+    --dash-bg-pill: rgb(255 255 255 / 0.1);
+    --dash-bg-tray: #272727;
+    --dash-bg-tray-panel: #272727;
+
+    --dash-edge: rgb(255 255 255 / 0.1);
+    --dash-edge-cell: rgb(255 255 255 / 0.1);
+    --dash-edge-tabs: rgb(255 255 255 / 0.1);
+    --dash-edge-card: rgb(255 255 255 / 0.1);
+    --dash-edge-row: rgb(255 255 255 / 0.1);
+    --dash-edge-control: rgb(255 255 255 / 0.2);
+    --dash-edge-field: rgb(255 255 255 / 0.1);
+    --dash-edge-strong: rgb(255 255 255 / 0.2);
+    --dash-edge-tray: rgb(255 255 255 / 0.1);
+    --dash-edge-tray-panel: rgb(255 255 255 / 0.1);
+    --dash-tray-panel-lip: transparent;
+    --dash-edge-tile: rgb(255 255 255 / 0.2);
+    --dash-edge-checkbox: rgb(255 255 255 / 0.2);
+    --dash-edge-checkbox-hover: rgb(255 255 255 / 0.4);
+    --dash-edge-panel: rgb(255 255 255 / 0.1);
+    --dash-tree: rgb(255 255 255 / 0.1);
+    --dash-underline: #ffffff;
+
+    /* In dark the main button turns white with ink text. */
+    --dash-blue: #c6c7f8;
+    --dash-blue-text: #1c1c1c;
+    --dash-blue-from: #ffffff;
+    --dash-blue-to: #ffffff;
+    --dash-blue-hover-from: #d2d2d2;
+    --dash-blue-hover-to: #d2d2d2;
+    --dash-button-text: #ffffff;
+    --dash-button-from: rgb(255 255 255 / 0.1);
+    --dash-button-to: rgb(255 255 255 / 0.1);
+    --dash-button-hover-from: rgb(255 255 255 / 0.2);
+    --dash-button-hover-to: rgb(255 255 255 / 0.2);
+
+    --dash-live: #a1e3cb;
+    --dash-deploying: #b1e3ff;
+    --dash-pending: #ffe999;
+    --dash-down: #ff4747;
+    --dash-stopped: #777777;
+
+    --dash-ground-hover: rgb(255 255 255 / 0.05);
+
+    --ds-primary-bg: #ffffff;
+    --ds-primary-bg-hover: #d2d2d2;
+    --ds-primary-text: #1c1c1c;
+    --ds-frame: #1c1c1c;
+    --ds-panel: #1c1c1c;
+    --ds-card: #272727;
+    --ds-field: rgb(255 255 255 / 0.1);
+    --ds-subtle: #232323;
+    --ds-hover: rgb(255 255 255 / 0.05);
+    --ds-row-hover: rgb(255 255 255 / 0.05);
+    --ds-active: rgb(255 255 255 / 0.1);
+    --ds-avatar: #333333;
+    --ds-segment-track: rgb(255 255 255 / 0.05);
+    --ds-segment-thumb: rgb(255 255 255 / 0.1);
+    --ds-divider: rgb(255 255 255 / 0.1);
+    --ds-border: rgb(255 255 255 / 0.1);
+    --ds-border-strong: rgb(255 255 255 / 0.15);
+    --ds-border-stronger: rgb(255 255 255 / 0.2);
+    --ds-border-hover: rgb(255 255 255 / 0.3);
+    --ds-border-focus: rgb(255 255 255 / 0.4);
+    --ds-text: #ffffff;
+    --ds-text-strong: #ffffff;
+    --ds-text-secondary: #d2d2d2;
+    --ds-text-muted: #a4a4a4;
+    --ds-text-faint: #777777;
+    --ds-text-subtle: #5f5f5f;
+    --ds-inverse: #ffffff;
+    --ds-inverse-text: #1c1c1c;
+    --ds-code: #181818;
+    --ds-ring: #c6c7f8;
+    --ds-panel-ring: rgb(255 255 255 / 0.1);
+    --ds-scrollbar: #494949;
+    --ds-shimmer-base: #272727;
+    --ds-modal-bg: #272727;
+    --ds-menu: #272727;
+    --ds-menu-rule: rgb(255 255 255 / 0.1);
+    --ds-menu-hover: rgb(255 255 255 / 0.1);
+
+    --background: #1c1c1c;
+    --card: #272727;
+    --popover: #272727;
+    --secondary: #333333;
+    --muted: #333333;
+    --accent: #333333;
+    --border: rgb(255 255 255 / 0.1);
+    --input: rgb(255 255 255 / 0.2);
+    --ring: #c6c7f8;
+    --sidebar-background: #1c1c1c;
+    --sidebar: #1c1c1c;
+    --sidebar-accent: #333333;
+    --sidebar-border: rgb(255 255 255 / 0.1);
+}
+
+/*
+ * The kit's shapes: cards rounded 16px with no shadow, buttons and fields 8px, and 1px lines
+ * between the sidebar, the header and the page.
+ */
+.dash-next .dash-card,
+.dash-next .ds-tray {
+    border-radius: 16px;
+    box-shadow: none;
+}
+
+.dash-next .ds-tray > .ds-tile {
+    border-radius: 12px;
+}
+
+.dash-next .dash-button {
+    border-radius: 8px;
+    box-shadow: none;
+}
+
+.dash-next [data-theme-part='sidebar'],
+.dash-next [data-theme-part='topbar'] {
+    border-width: 0;
+}
+
+.dash-next [data-theme-part='sidebar'] {
+    border-right: 1px solid var(--dash-edge);
+}
+
+.dash-next [data-theme-part='topbar'] {
+    border-bottom: 1px solid var(--dash-edge);
+}
