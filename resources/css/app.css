@@ -4574,6 +4574,10 @@ html:has(.au) body {
     --dash-next-card-red: #e03535;
     --dash-next-card-blue: #3b8fd1;
 
+    /* The faint rule under a table row, and type set on the accent (a ticked box). */
+    --dash-next-row: rgb(28 28 28 / 0.05);
+    --dash-next-on-accent: #ffffff;
+
     --dash-fg-primary: #1c1c1c;
     --dash-fg-secondary: #333333;
     --dash-fg-tertiary: #606060;
@@ -4679,6 +4683,9 @@ html:has(.au) body {
 
 /* In dark, the kit's "white at 5%, 10%, 20%" over #1c1c1c: #272727, #333333, #494949. */
 .dash-next:where(.dark) {
+    --dash-next-row: rgb(255 255 255 / 0.05);
+    --dash-next-on-accent: #1c1c1c;
+
     --dash-fg-primary: #ffffff;
     --dash-fg-secondary: #d2d2d2;
     --dash-fg-tertiary: #a4a4a4;

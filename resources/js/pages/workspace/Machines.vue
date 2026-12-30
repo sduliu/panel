@@ -73,6 +73,7 @@ import AppButton from '@/components/workspace/AppButton.vue';
 import ConnectMachineButton from '@/components/workspace/ConnectMachineButton.vue';
 import DangerButton from '@/components/workspace/DangerButton.vue';
 import SubmitButton from '@/components/workspace/SubmitButton.vue';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import { usePagination } from '@/composables/usePagination';
 import { useSavedViews } from '@/composables/useSavedViews';
 import type {
@@ -151,6 +152,9 @@ const slotParts = import.meta.glob<Component>(
 );
 
 const page = usePage<{ workspaceAccess: WorkspaceAccess | null }>();
+// The next dashboard sets the toolbar in a rounded bar with search at its right end, and lines
+// the table up with the page's 28px margins.
+const { isNext } = useDashboardDesign();
 const canManage = computed(
     () =>
         page.props.workspaceAccess?.permissions.includes('manage-machines') ??
@@ -1088,14 +1092,22 @@ function formatBytes(bytes: number | undefined): string {
     </div>
 
     <template v-else>
-        <div class="flex min-h-14 flex-wrap items-center gap-2 px-5 py-3">
+        <div
+            class="flex flex-wrap items-center"
+            :class="
+                isNext
+                    ? 'mx-7 mt-7 mb-2 gap-1 rounded-[8px] bg-surface-hover p-2 max-sm:mx-4'
+                    : 'min-h-14 gap-2 px-5 py-3'
+            "
+        >
             <SearchWell
                 ref="searchWell"
                 v-model="search"
                 :placeholder="$t('Search machines')"
-                :width="260"
+                :width="isNext ? 200 : 260"
                 shortcut="/"
                 class="max-sm:w-full!"
+                :class="{ 'order-last': isNext }"
             />
 
             <DropdownMenu>
@@ -1276,7 +1288,13 @@ function formatBytes(bytes: number | undefined): string {
             </span>
         </div>
 
-        <DashTable class="border-t-[0.5px] border-edge-tabs">
+        <DashTable
+            :class="
+                isNext
+                    ? 'px-7 max-sm:px-4'
+                    : 'border-t-[0.5px] border-edge-tabs'
+            "
+        >
             <template #head>
                 <DashTh :width="180" first>
                     <template #lead>
@@ -1826,6 +1844,7 @@ function formatBytes(bytes: number | undefined): string {
         </DashTable>
         <TablePagination
             v-if="groupBy === 'none'"
+            :class="{ 'px-7 max-sm:px-4': isNext }"
             v-model:page="tablePage"
             v-model:page-size="pageSize"
             :total="rowCount"
