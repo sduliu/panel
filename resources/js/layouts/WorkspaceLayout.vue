@@ -304,7 +304,9 @@ watch(
                                 : 'w-14'
                             : paneled
                               ? 'w-[248px]'
-                              : 'w-[224px]',
+                              : flat
+                                ? 'w-[212px]'
+                                : 'w-[224px]',
                     ]"
                 >
                     <div
@@ -464,6 +466,15 @@ watch(
                         />
                     </div>
                 </div>
+
+                <!-- The next dashboard's side column: a page (only Home, so far) teleports into it. -->
+                <aside
+                    v-if="flat"
+                    id="dash-side-column"
+                    data-theme-part="side-column"
+                    class="hidden w-[280px] shrink-0 [scrollbar-width:thin] overflow-y-auto border-l border-edge bg-surface-sidebar empty:hidden xl:block"
+                    :aria-label="$t('Workspace activity')"
+                />
 
                 <ShellRail
                     v-if="paneled && !railHidden"

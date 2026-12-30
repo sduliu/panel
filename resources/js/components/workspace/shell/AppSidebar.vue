@@ -11,6 +11,7 @@ import SidebarNewDashboard from '@/components/workspace/shell/SidebarNewDashboar
 import SidebarSubItem from '@/components/workspace/shell/SidebarSubItem.vue';
 import { useAssistant } from '@/composables/useAssistant';
 import { useCommandPalette } from '@/composables/useCommandPalette';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import {
     openGroupFor,
     useWorkspaceNav,
@@ -36,6 +37,10 @@ const page = usePage();
 const items = useWorkspaceNav();
 const palette = useCommandPalette();
 const { open: assistantOpen, toggle: toggleAssistant } = useAssistant();
+
+// The next dashboard: the name lines up with the 72px header, search lives in the header, and
+// groups are set apart by space rather than lines.
+const { isNext } = useDashboardDesign();
 
 const menu = computed(() =>
     items.value.filter((item) => item.section === 'menu'),
@@ -78,8 +83,11 @@ const focusRing =
         class="flex h-full flex-col overflow-hidden bg-surface-sidebar font-ui text-fg-primary"
     >
         <div
-            class="flex h-14 shrink-0 items-center border-b-[0.5px] border-edge"
-            :class="collapsed ? 'justify-center' : 'gap-3 pr-3 pl-[23px]'"
+            class="flex shrink-0 items-center"
+            :class="[
+                isNext ? 'h-[72px]' : 'h-14 border-b-[0.5px] border-edge',
+                collapsed ? 'justify-center' : 'gap-3 pr-3 pl-[23px]',
+            ]"
         >
             <template v-if="!collapsed">
                 <a
@@ -150,40 +158,42 @@ const focusRing =
                 class="flex flex-col gap-1 pt-2.5 pb-3.5"
                 :class="collapsed ? 'items-center px-3' : 'px-3'"
             >
-                <div v-if="!collapsed" class="w-full pb-1.5">
+                <template v-if="!isNext">
+                    <div v-if="!collapsed" class="w-full pb-1.5">
+                        <button
+                            type="button"
+                            class="flex h-8 w-full cursor-pointer items-center gap-2 rounded-[7px] border-[0.5px] border-edge-row bg-surface-well px-[9px] text-left shadow-[inset_0_1px_2px_rgb(0_0_0/0.4)] transition-colors hover:border-edge-field"
+                            :class="focusRing"
+                            data-test="sidebar-search"
+                            @click="palette.show()"
+                        >
+                            <FilledIcon
+                                name="search-fill"
+                                :size="14"
+                                class="text-fg-muted"
+                            />
+                            <span
+                                class="min-w-0 flex-1 truncate text-[12.5px]/4 tracking-[-0.005em] text-fg-faint"
+                                >{{ $t('Search') }}</span
+                            >
+                            <kbd
+                                class="flex h-[18px] shrink-0 items-center rounded-[4px] border-[0.5px] border-edge-control bg-surface-badge px-[5px] font-ui-mono text-[11px]/3.5 text-fg-tertiary dark:bg-[#1f1f1f] pointer-coarse:hidden"
+                                aria-hidden="true"
+                                >⌘K</kbd
+                            >
+                        </button>
+                    </div>
                     <button
+                        v-else
                         type="button"
-                        class="flex h-8 w-full cursor-pointer items-center gap-2 rounded-[7px] border-[0.5px] border-edge-row bg-surface-well px-[9px] text-left shadow-[inset_0_1px_2px_rgb(0_0_0/0.4)] transition-colors hover:border-edge-field"
+                        class="flex size-8 cursor-pointer items-center justify-center rounded-[8px] text-fg-tertiary transition-colors hover:bg-surface-hover hover:text-fg-secondary"
                         :class="focusRing"
-                        data-test="sidebar-search"
+                        :aria-label="$t('Search')"
                         @click="palette.show()"
                     >
-                        <FilledIcon
-                            name="search-fill"
-                            :size="14"
-                            class="text-fg-muted"
-                        />
-                        <span
-                            class="min-w-0 flex-1 truncate text-[12.5px]/4 tracking-[-0.005em] text-fg-faint"
-                            >{{ $t('Search') }}</span
-                        >
-                        <kbd
-                            class="flex h-[18px] shrink-0 items-center rounded-[4px] border-[0.5px] border-edge-control bg-surface-badge px-[5px] font-ui-mono text-[11px]/3.5 text-fg-tertiary dark:bg-[#1f1f1f] pointer-coarse:hidden"
-                            aria-hidden="true"
-                            >⌘K</kbd
-                        >
+                        <FilledIcon name="search-fill" />
                     </button>
-                </div>
-                <button
-                    v-else
-                    type="button"
-                    class="flex size-8 cursor-pointer items-center justify-center rounded-[8px] text-fg-tertiary transition-colors hover:bg-surface-hover hover:text-fg-secondary"
-                    :class="focusRing"
-                    :aria-label="$t('Search')"
-                    @click="palette.show()"
-                >
-                    <FilledIcon name="search-fill" />
-                </button>
+                </template>
                 <template v-for="item in menu" :key="item.key">
                     <SidebarItem
                         :label="item.label"
@@ -218,7 +228,11 @@ const focusRing =
                 </template>
             </div>
 
-            <div class="h-[0.5px] shrink-0 bg-edge" aria-hidden="true" />
+            <div
+                v-if="!isNext"
+                class="h-[0.5px] shrink-0 bg-edge"
+                aria-hidden="true"
+            />
 
             <div
                 class="flex flex-col gap-1 pt-2.5"
@@ -255,8 +269,11 @@ const focusRing =
         <SidebarNewDashboard v-if="!collapsed" />
 
         <div
-            class="shrink-0 border-t-[0.5px] border-edge"
-            :class="{ 'flex justify-center py-2': collapsed }"
+            class="shrink-0"
+            :class="{
+                'border-t-[0.5px] border-edge': !isNext,
+                'flex justify-center py-2': collapsed,
+            }"
         >
             <AccountMenu
                 :display="collapsed ? 'avatar' : 'sidebar'"

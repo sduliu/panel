@@ -3,6 +3,7 @@ import { Link } from '@inertiajs/vue3';
 import type { Component } from 'vue';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
 import type { FilledIconName } from '@/components/icons/filledIcons';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 
 const {
     label,
@@ -31,17 +32,27 @@ const {
 }>();
 
 const emit = defineEmits<{ toggle: []; select: [] }>();
+
+// The next dashboard's rows: 28px, 14px type in full white, and a short bar at the left of the
+// current one.
+const { isNext } = useDashboardDesign();
 </script>
 
 <template>
     <div
-        class="group/item relative flex h-8 w-full shrink-0 items-center rounded-[8px] transition-colors duration-150"
-        :class="
+        class="group/item relative flex w-full shrink-0 items-center rounded-[8px] transition-colors duration-150"
+        :class="[
+            isNext ? 'h-7' : 'h-8',
             current
                 ? 'bg-surface-raised'
-                : 'hover:bg-surface-hover has-focus-visible:bg-surface-hover'
-        "
+                : 'hover:bg-surface-hover has-focus-visible:bg-surface-hover',
+        ]"
     >
+        <span
+            v-if="isNext && current && !collapsed"
+            class="absolute top-1/2 left-0 h-4 w-1 -translate-y-1/2 rounded-[3px] bg-(--dash-blue)"
+            aria-hidden="true"
+        />
         <component
             :is="!href ? 'button' : external ? 'a' : Link"
             :type="href ? undefined : 'button'"
@@ -50,9 +61,10 @@ const emit = defineEmits<{ toggle: []; select: [] }>();
             :cache-for="href && !external ? ['15s', '60s'] : undefined"
             :target="external ? '_blank' : undefined"
             :rel="external ? 'noopener' : undefined"
-            class="flex h-full min-w-0 flex-1 items-center gap-[11px] rounded-[8px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-(--ds-ring)"
+            class="flex h-full min-w-0 flex-1 items-center rounded-[8px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-(--ds-ring)"
             :class="[
                 collapsed ? 'justify-center px-0' : 'px-2.5',
+                isNext ? 'gap-2' : 'gap-[11px]',
                 { 'cursor-pointer text-left': !href },
             ]"
             :aria-current="href && current ? 'page' : undefined"
@@ -64,23 +76,34 @@ const emit = defineEmits<{ toggle: []; select: [] }>();
             <FilledIcon
                 v-if="typeof icon === 'string'"
                 :name="icon"
-                :size="18"
-                :class="bright ? 'text-fg-primary' : 'text-fg-tertiary'"
+                :size="isNext ? 20 : 18"
+                :class="
+                    bright || isNext ? 'text-fg-primary' : 'text-fg-tertiary'
+                "
             />
             <component
                 :is="icon"
                 v-else
-                class="size-[18px] shrink-0 text-fg-tertiary"
+                class="shrink-0"
+                :class="
+                    isNext
+                        ? 'size-5 text-fg-primary'
+                        : 'size-[18px] text-fg-tertiary'
+                "
                 :stroke-width="1.6"
             />
             <span
                 v-if="!collapsed"
-                class="min-w-0 flex-1 truncate text-[13px]/5 tracking-[-0.01em]"
-                :class="
-                    current
-                        ? 'font-medium text-fg-primary'
-                        : 'text-fg-tertiary transition-colors group-hover/item:text-fg-secondary'
-                "
+                class="min-w-0 flex-1 truncate"
+                :class="[
+                    isNext
+                        ? 'text-[14px]/5 text-fg-primary'
+                        : 'text-[13px]/5 tracking-[-0.01em]',
+                    !isNext &&
+                        (current
+                            ? 'font-medium text-fg-primary'
+                            : 'text-fg-tertiary transition-colors group-hover/item:text-fg-secondary'),
+                ]"
                 >{{ label }}</span
             >
             <span
