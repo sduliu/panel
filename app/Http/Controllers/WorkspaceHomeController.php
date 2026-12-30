@@ -161,14 +161,13 @@ class WorkspaceHomeController extends Controller
         $total = (clone $people)->count();
 
         return [
-            'people' => $people->orderBy('name')->limit(self::HOME_MEMBERS)->get()
+            'people' => array_values($people->orderBy('name')->limit(self::HOME_MEMBERS)->get()
                 ->map(fn (User $member) => [
                     'id' => $member->id,
                     'name' => $member->name,
                     'avatar' => $member->avatar,
                 ])
-                ->values()
-                ->all(),
+                ->all()),
             'total' => $total,
         ];
     }
