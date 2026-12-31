@@ -15,7 +15,7 @@ import { addWebsiteMonitor, canAddMonitor } from './websites';
 
 const props = defineProps<{
     website: Website;
-    machineId: number;
+    machineId: number | null;
     serviceName: string;
     settings: WebsiteMonitorSettings;
     disabled?: boolean;

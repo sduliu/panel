@@ -206,3 +206,110 @@ test('missing local reports cannot leave stale uptime or trigger a panel probe',
     expect($monitor->fresh()->status)->toBe('up');
     Http::assertNothingSent();
 });
+
+test('unmanaged Tailscale peers can be monitored through a managed probe machine without weakening SSRF checks', function () {
+    $source = Machine::factory()->for($this->space)->create(['uid' => (string) Str::uuid(), 'name' => 'gcp-tokyo']);
+    $probe = [
+        'id' => 'node-probe', 'name' => 'gcp-tokyo', 'dns' => 'gcp.tail123.ts.net', 'ips' => ['100.70.0.2'],
+        'owner' => 'user@example.org', 'os' => 'linux', 'online' => true, 'lastSeen' => null, 'subnets' => [], 'version' => '1.80.0',
+    ];
+    $haos = [
+        ...$probe, 'id' => 'node-haos', 'name' => 'homeassistant', 'dns' => 'homeassistant.tail123.ts.net', 'ips' => ['100.70.0.5'],
+    ];
+    $spoofed = [
+        ...$probe, 'id' => 'node-meta', 'name' => 'meta', 'dns' => 'meta.tail123.ts.net', 'ips' => ['169.254.169.254'],
+    ];
+    $nodes = ['nodes' => [$probe, $haos, $spoofed]];
+    ($this->report)($source, $nodes)->assertNoContent();
+
+    $viewer = User::factory()->create();
+    $this->space->members()->attach($viewer, ['role' => 'viewer']);
+    $payload = [
+        'type' => 'http', 'name' => 'Home Assistant', 'local' => true, 'machine_id' => null,
+        'probe_id' => $source->id, 'url' => 'https://homeassistant.tail123.ts.net/',
+        'alerts' => true, 'interval' => 300, 'timeout' => 5,
+    ];
+    $this->actingAs($viewer)->postJson($this->endpoint, $payload)->assertForbidden();
+    $this->actingAs($this->space->owner);
+
+    $otherSpaceProbe = Machine::factory()->create(['uid' => (string) Str::uuid()]);
+    foreach ([
+        ['probe_id' => null],
+        ['probe_id' => $this->node->id],
+        ['probe_id' => $otherSpaceProbe->id],
+        ['local' => false],
+        ['interval' => 60],
+        ['timeout' => 10],
+        ['keyword' => 'home'],
+        ['url' => 'http://127.0.0.1'],
+        ['url' => 'http://169.254.169.254/latest/meta-data'],
+        ['url' => 'http://192.168.1.10:8123'],
+        ['url' => 'http://10.0.0.5'],
+        ['url' => 'http://homeassistant.tail123.ts.net'],
+        ['url' => 'https://homeassistant.tail123.ts.net/?token=abc'],
+        ['url' => 'https://homeassistant.tail123.ts.net/#status'],
+        ['url' => 'https://unknown.tail123.ts.net'],
+        ['url' => 'https://gcp.tail123.ts.net'],
+        ['url' => 'https://meta.tail123.ts.net'],
+        ['url' => 'http://169.254.169.254'],
+        ['url' => 'https://public.example.com'],
+    ] as $change) {
+        $this->postJson($this->endpoint, [...$payload, ...$change])->assertUnprocessable();
+    }
+
+    $this->postJson($this->endpoint, $payload)->assertCreated();
+    $this->postJson($this->endpoint, $payload)->assertOk();
+    $monitor = Monitor::whereNull('machine_id')->whereNull('local_machine_uid')->sole();
+    expect($monitor->probe_machine_uid)->toBe($source->uid)
+        ->and($monitor->url)->toBe('https://homeassistant.tail123.ts.net')
+        ->and($monitor->isLocal())->toBeTrue()
+        ->and($monitor->next_check_at->gt(now()->addMinutes(5)))->toBeTrue();
+
+    // Runner must never probe unmanaged Tailscale monitors from the panel.
+    app(MonitorRunner::class)->run(collect([$monitor]));
+    expect($monitor->checks()->count())->toBe(0);
+    $this->postJson($this->endpoint.'/'.$monitor->id.'/check')->assertUnprocessable();
+
+    $this->putJson($this->endpoint.'/'.$monitor->id, [...$payload, 'url' => 'https://other.tail123.ts.net'])->assertUnprocessable();
+    $this->putJson($this->endpoint.'/'.$monitor->id, [...$payload, 'machine_id' => $this->node->id])->assertUnprocessable();
+    $this->putJson($this->endpoint.'/'.$monitor->id, [...$payload, 'name' => 'HAOS'])->assertRedirect();
+    expect($monitor->fresh()->name)->toBe('HAOS')->and($monitor->fresh()->probe_machine_uid)->toBe($source->uid);
+
+    // Tailscale IP URL for the same peer is also accepted.
+    $this->postJson($this->endpoint, [...$payload, 'name' => 'HAOS IP', 'url' => 'http://100.70.0.5:8123'])->assertCreated();
+
+    $response = ($this->report)($source, $nodes)->assertOk()->assertHeader('X-Website-Probes');
+    $tasks = collect($response->json())->keyBy('id');
+    expect($tasks->get($monitor->id))->toBe([
+        'id' => $monitor->id,
+        'url' => 'https://homeassistant.tail123.ts.net',
+        'peer' => 'node-haos',
+    ]);
+
+    $check = ['id' => $monitor->id, 'url' => 'https://homeassistant.tail123.ts.net', 'status' => 200, 'ms' => 42];
+    ($this->report)($this->node, ['cross' => true, 'checks' => [$check]])->assertNoContent();
+    ($this->report)($source, ['checks' => [$check]])->assertNoContent();
+    expect($monitor->checks()->count())->toBe(0);
+
+    ($this->report)($source, ['cross' => true, 'checks' => [$check]])->assertNoContent();
+    expect($monitor->fresh()->status)->toBe('up')
+        ->and($monitor->fresh()->last_response_ms)->toBe(42)
+        ->and($monitor->checks()->sole()->status_code)->toBe(200);
+
+    $this->get($this->space->url('/tailscale'))->assertInertia(fn (Assert $view) => $view
+        ->component('workspace/Tailscale')
+        ->where('targets', fn ($targets) => $targets->contains(fn ($target) => $target['url'] === 'https://homeassistant.tail123.ts.net'
+            && $target['machineId'] === null
+            && $target['machineName'] === 'homeassistant'
+            && $target['probes'][0]['id'] === $source->id
+            && $target['probes'][0]['monitor']['status'] === 'up'
+            && $target['probes'][0]['code'] === 200)));
+
+    // Dropping the peer from the probe's Tailscale snapshot stops dispatching and accepting results.
+    $this->travel(5)->minutes();
+    ($this->report)($source, ['nodes' => [$probe]])->assertNoContent();
+    ($this->report)($source, ['cross' => true, 'checks' => [$check]])->assertNoContent();
+    expect($monitor->checks()->count())->toBe(1);
+
+    Http::assertNothingSent();
+});

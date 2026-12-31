@@ -20,6 +20,9 @@ final class WebsiteMonitors
     /** @var array<int, array<string, Monitor>> */
     private array $machines = [];
 
+    /** @var array<string, Monitor> */
+    private array $unmanaged = [];
+
     public function __construct(private readonly Workspace $workspace, ?string $probeUid = null)
     {
         $monitors = $workspace->monitors()->where('type', 'http')->orderBy('id')
@@ -31,6 +34,8 @@ final class WebsiteMonitors
                 $target = WebsiteAddress::target($address->url);
                 if (! $monitor->isLocal()) {
                     $this->first[$target] ??= $monitor;
+                } elseif ($probeUid !== null && $monitor->machine_id === null && $monitor->local_machine_uid === null) {
+                    $this->unmanaged[$target] ??= $monitor;
                 }
                 if ($monitor->machine_id !== null) {
                     $this->machines[$monitor->machine_id][$target] ??= $monitor;
@@ -43,7 +48,10 @@ final class WebsiteMonitors
     {
         $target = WebsiteAddress::target($normalizedUrl);
 
-        if ($machineId !== null && isset($this->machines[$machineId][$target])) {
+        if ($machineId === null) {
+            return $this->unmanaged[$target] ?? $this->first[$target] ?? null;
+        }
+        if (isset($this->machines[$machineId][$target])) {
             return $this->machines[$machineId][$target];
         }
 

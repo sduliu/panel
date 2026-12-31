@@ -48,14 +48,22 @@ final class WebsitesController
         abort_unless(Edition::selfHosted(), 404);
         Gate::authorize('manageMachines', $workspace);
         $network = new TailscaleNetwork($workspace);
+        $devices = $network->devices();
+        $devicesById = array_column($devices, null, 'id');
         $sources = [];
+        $sourcesByUid = [];
         foreach ($network->machines as $machine) {
             $sources[$machine->id] = ['id' => $machine->id, 'name' => $machine->name];
+            if ($machine->uid !== null) {
+                $sourcesByUid[$machine->uid] = $machine;
+            }
         }
-        $monitors = $workspace->monitors()->whereNotNull('probe_machine_uid')
+        $allMonitors = $workspace->monitors()->whereNotNull('probe_machine_uid')
             ->addSelect(['last_code' => MonitorCheck::select('status_code')
                 ->whereColumn('monitor_id', 'monitors.id')->latest('id')->limit(1)])
-            ->get()->keyBy(fn ($monitor) => $monitor->probe_machine_uid.':'.$monitor->machine_id.':'.$monitor->url);
+            ->get();
+        $monitors = $allMonitors->filter(fn ($monitor) => $monitor->machine_id !== null || $monitor->local_machine_uid !== null)
+            ->keyBy(fn ($monitor) => $monitor->probe_machine_uid.':'.$monitor->machine_id.':'.$monitor->url);
         $targets = [];
         foreach ($this->rows($workspace, $network->machines) as $row) {
             if (! ($row['localCheck'] ?? false)) {
@@ -81,10 +89,38 @@ final class WebsitesController
                 ];
             }
         }
+        foreach ($allMonitors as $monitor) {
+            if ($monitor->machine_id !== null || $monitor->local_machine_uid !== null || ! $monitor->url) {
+                continue;
+            }
+            $source = $monitor->probe_machine_uid !== null ? ($sourcesByUid[$monitor->probe_machine_uid] ?? null) : null;
+            if (! $source) {
+                continue;
+            }
+            $peerId = $network->tailnetPeer($source->id, $monitor->url);
+            $host = (string) parse_url($monitor->url, PHP_URL_HOST);
+            $peerName = ($peerId !== null ? ($devicesById[$peerId]['name'] ?? null) : null) ?: $host;
+            $targets[] = [
+                'name' => $monitor->name,
+                'machineId' => null,
+                'machineName' => $peerName,
+                'url' => $monitor->url,
+                'host' => $host,
+                'source' => 'manual',
+                'canMonitor' => false,
+                'localCheck' => true,
+                'probes' => [[
+                    'id' => $source->id,
+                    'monitor' => WebsiteMonitors::summary($workspace, $monitor),
+                    'code' => $monitor->getAttribute('last_code'),
+                    'checked' => $monitor->last_checked_at?->toIso8601String(),
+                ]],
+            ];
+        }
 
         return Inertia::render('workspace/Tailscale', [
             'workspace' => $workspace->toPageProps(),
-            'devices' => $network->devices(),
+            'devices' => $devices,
             'sources' => array_values($sources),
             'targets' => $targets,
             'websiteMonitorSettings' => WebsiteMonitors::settings($workspace),

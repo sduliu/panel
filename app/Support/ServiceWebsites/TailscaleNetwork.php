@@ -9,6 +9,7 @@ use App\Models\Workspace;
 use App\Support\Machines\MachinePolicies;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Validator;
+use Symfony\Component\HttpFoundation\IpUtils;
 
 /**
  * Each collector puts its own device first. Only that machine can attest to
@@ -18,6 +19,8 @@ use Illuminate\Support\Facades\Validator;
  */
 final class TailscaleNetwork
 {
+    private const array TAILSCALE_SUBNETS = ['100.64.0.0/10', 'fd7a:115c:a1e0::/48'];
+
     /** @var array<int,Machine> */
     public array $machines = [];
 
@@ -134,6 +137,43 @@ final class TailscaleNetwork
         return null;
     }
 
+    public static function isTailscaleIp(string $ip): bool
+    {
+        return filter_var($ip, FILTER_VALIDATE_IP) !== false
+            && IpUtils::checkIp($ip, self::TAILSCALE_SUBNETS);
+    }
+
+    public function tailnetPeer(int $source, string $url): ?string
+    {
+        if (! isset($this->views[$source])) {
+            return null;
+        }
+        $address = WebsiteAddress::parse($url);
+        if (! $address || $address->publicCandidate()
+            || parse_url($address->url, PHP_URL_QUERY) !== null
+            || parse_url($address->url, PHP_URL_FRAGMENT) !== null) {
+            return null;
+        }
+        $selfId = array_key_first($this->views[$source]);
+        $scheme = strtolower((string) parse_url($address->url, PHP_URL_SCHEME));
+        $host = trim($address->host, '[]');
+        foreach ($this->views[$source] as $id => $peer) {
+            if ($id === $selfId) {
+                continue;
+            }
+            $ips = array_values(array_filter($peer['ips'], self::isTailscaleIp(...)));
+            if ($ips === []) {
+                continue;
+            }
+            if (($scheme === 'https' && $peer['dns'] !== null && $host === $peer['dns'] && str_ends_with($host, '.ts.net'))
+                || (self::isTailscaleIp($host) && in_array($host, $ips, true))) {
+                return $peer['id'];
+            }
+        }
+
+        return null;
+    }
+
     /** @return array<int,array{id:int,url:string,peer:string}> */
     public function tasks(Machine $source): array
     {
@@ -141,11 +181,18 @@ final class TailscaleNetwork
         $monitors = Monitor::query()->where('workspace_id', $source->workspace_id)
             ->where('probe_machine_uid', $source->uid)->where('paused', false)->where('type', 'http')->get();
         foreach ($monitors as $monitor) {
-            $target = $this->machines[$monitor->machine_id] ?? null;
-            if (! $target || $monitor->local_machine_uid !== $target->uid || ! $monitor->url) {
+            if (! $monitor->url) {
                 continue;
             }
-            $peer = $this->peer($source->id, $target->id, $monitor->url);
+            if ($monitor->machine_id === null && $monitor->local_machine_uid === null) {
+                $peer = $this->tailnetPeer($source->id, $monitor->url);
+            } else {
+                $target = $monitor->machine_id !== null ? ($this->machines[$monitor->machine_id] ?? null) : null;
+                if (! $target || $monitor->local_machine_uid !== $target->uid) {
+                    continue;
+                }
+                $peer = $this->peer($source->id, $target->id, $monitor->url);
+            }
             if ($peer !== null) {
                 $tasks[$monitor->id] = ['id' => $monitor->id, 'url' => $monitor->url, 'peer' => $peer];
             }

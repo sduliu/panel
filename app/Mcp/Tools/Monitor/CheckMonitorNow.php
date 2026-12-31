@@ -49,7 +49,9 @@ final class CheckMonitorNow extends Tool
         $data = $this->validate($arguments, ['monitor' => ['required', Monitors::reference()]]);
         $monitor = Monitors::find($context, $data['monitor']);
         if ($monitor->isLocal()) {
-            throw new ToolError('This address is checked on its machine every five minutes.');
+            throw new ToolError($monitor->probe_machine_uid !== null
+                ? 'This address is checked across Tailscale every five minutes.'
+                : 'This address is checked on its machine every five minutes.');
         }
         if ($monitor->paused) {
             throw new ToolError("{$monitor->name} is paused, so it isn’t checked. Resume it first (resume_monitor).");

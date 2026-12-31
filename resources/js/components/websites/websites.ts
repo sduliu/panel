@@ -66,7 +66,7 @@ export function groupWebsites(rows: WebsiteRow[]) {
 export function addWebsiteMonitor(
     website: Website,
     name: string,
-    machineId: number,
+    machineId: number | null,
     interval: number,
     probeId?: number,
 ) {

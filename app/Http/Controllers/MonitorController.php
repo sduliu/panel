@@ -198,7 +198,9 @@ class MonitorController extends Controller
             if (($full = MonitorSettings::limitReached($workspace)) !== null) {
                 throw ValidationException::withMessages(['name' => $full]);
             }
-            $next = $data['local_machine_uid'] ? now()->addSeconds(Monitor::LOCAL_INTERVAL + Monitor::LOCAL_GRACE) : now();
+            $next = $data['local_machine_uid'] !== null || $data['probe_machine_uid'] !== null
+                ? now()->addSeconds(Monitor::LOCAL_INTERVAL + Monitor::LOCAL_GRACE)
+                : now();
             $monitor = $workspace->monitors()->create([...$data, 'status' => 'pending', 'next_check_at' => $next]);
             Activity::record($workspace, 'monitor.add', $monitor->name, $monitor->machine, meta: ['target' => $monitor->target()]);
 
