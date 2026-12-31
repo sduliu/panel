@@ -69,8 +69,17 @@ class MonitorSettings
         $local = $current?->isLocal() ?? (bool) ($data['local'] ?? false);
         $uid = null;
         $probe = $current?->probe_machine_uid;
-        if (isset($data['probe_id']) && (! $local || $current !== null)) {
-            throw ValidationException::withMessages(['probe_id' => __('Select a different Tailscale machine.')]);
+        if (isset($data['probe_id'])) {
+            if (! $local) {
+                throw ValidationException::withMessages(['probe_id' => __('Select a different Tailscale machine.')]);
+            }
+            if ($current !== null) {
+                $sameProbe = $current->probe_machine_uid !== null
+                    && $workspace->machines()->whereKey((int) $data['probe_id'])->where('uid', $current->probe_machine_uid)->exists();
+                if (! $sameProbe) {
+                    throw ValidationException::withMessages(['probe_id' => __('Select a different Tailscale machine.')]);
+                }
+            }
         }
         if ($local) {
             $address = $http ? WebsiteAddress::parse((string) $data['url']) : null;

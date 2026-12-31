@@ -270,10 +270,20 @@ test('unmanaged Tailscale peers can be monitored through a managed probe machine
     expect($monitor->checks()->count())->toBe(0);
     $this->postJson($this->endpoint.'/'.$monitor->id.'/check')->assertUnprocessable();
 
-    $this->putJson($this->endpoint.'/'.$monitor->id, [...$payload, 'url' => 'https://other.tail123.ts.net'])->assertUnprocessable();
-    $this->putJson($this->endpoint.'/'.$monitor->id, [...$payload, 'machine_id' => $this->node->id])->assertUnprocessable();
+    $this->putJson($this->endpoint.'/'.$monitor->id, [...$payload, 'url' => 'https://other.tail123.ts.net'])->assertUnprocessable()->assertJsonValidationErrors('url');
+    $this->putJson($this->endpoint.'/'.$monitor->id, [...$payload, 'machine_id' => $this->node->id])->assertUnprocessable()->assertJsonValidationErrors('url');
+    $this->putJson($this->endpoint.'/'.$monitor->id, [...$payload, 'probe_id' => $this->node->id])->assertUnprocessable()->assertJsonValidationErrors('probe_id');
     $this->putJson($this->endpoint.'/'.$monitor->id, [...$payload, 'name' => 'HAOS'])->assertRedirect();
     expect($monitor->fresh()->name)->toBe('HAOS')->and($monitor->fresh()->probe_machine_uid)->toBe($source->uid);
+    $withoutProbe = collect($payload)->except('probe_id')->all();
+    $this->putJson($this->endpoint.'/'.$monitor->id, [...$withoutProbe, 'name' => 'HAOS Home', 'alerts' => false, 'expected_status' => 200])->assertRedirect();
+    expect($monitor->fresh())
+        ->name->toBe('HAOS Home')
+        ->alerts->toBeFalse()
+        ->expected_status->toBe(200)
+        ->machine_id->toBeNull()
+        ->local_machine_uid->toBeNull()
+        ->probe_machine_uid->toBe($source->uid);
 
     // Tailscale IP URL for the same peer is also accepted.
     $this->postJson($this->endpoint, [...$payload, 'name' => 'HAOS IP', 'url' => 'http://100.70.0.5:8123'])->assertCreated();
