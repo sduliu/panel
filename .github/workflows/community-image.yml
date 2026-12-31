@@ -6,7 +6,7 @@ on:
       upstream_version:
         description: Upstream ServerOS version this community build is based on
         required: true
-        default: '2026.12.28'
+        default: '2026.12.31'
 
 permissions: {}
 

@@ -686,7 +686,9 @@ const lastPurgeLine = computed(() => {
                 </div>
             </template>
             <div
-                v-else-if="!domain && found.length === 0 && websites.length === 0"
+                v-else-if="
+                    !domain && found.length === 0 && websites.length === 0
+                "
                 class="flex items-center gap-2.5"
             >
                 <FilledIcon name="globe-fill" class="shrink-0 text-fg-faint" />
