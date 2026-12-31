@@ -67,34 +67,6 @@ test('the new dashboard wears the website’s colours and has a boot screen, and
         ->assertDontSee('id="boot"', false);
 });
 
-test('anyone can try the next dashboard, and switch back from it', function () {
-    $user = User::factory()->create();
-
-    $this->actingAs($user)
-        ->put('/settings/appearance/dashboard', ['design' => 'next'])
-        ->assertRedirect();
-
-    expect($user->refresh()->dashboard_design)->toBe('next');
-
-    $this->actingAs($user)
-        ->put('/settings/appearance/dashboard', ['design' => 'classic'])
-        ->assertRedirect();
-
-    expect($user->refresh()->dashboard_design)->toBeNull();
-});
-
-test('the next dashboard wears its own colours, without the new one’s or its boot screen', function () {
-    $workspace = Workspace::factory()->create();
-    $next = User::factory()->create(['dashboard_design' => 'next']);
-    $workspace->members()->attach($next, ['role' => 'member']);
-
-    $this->actingAs($next)->get($workspace->url().'/settings/appearance')
-        ->assertOk()
-        ->assertSee('dash-next', false)
-        ->assertDontSee('dash-new', false)
-        ->assertDontSee('id="boot"', false);
-});
-
 test('new accounts start on the new dashboard, and older ones stay on the classic one until they switch', function () {
     $older = User::factory()->create();
 

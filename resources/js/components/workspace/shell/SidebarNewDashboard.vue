@@ -10,7 +10,7 @@ import { useDashboardDesign } from '@/composables/useDashboardDesign';
 const DISMISS_DAYS = 30;
 const STORAGE_KEY = 'new-dashboard-prompt-dismissed';
 
-const { design, setDesign } = useDashboardDesign();
+const { isNew, setDesign } = useDashboardDesign();
 const dismissedAt = ref<number | null>(null);
 const mounted = ref(false);
 
@@ -25,7 +25,7 @@ onMounted(() => {
 const shown = computed(
     () =>
         mounted.value &&
-        design.value === 'classic' &&
+        !isNew.value &&
         (dismissedAt.value === null ||
             Date.now() - dismissedAt.value >= DISMISS_DAYS * 86_400_000),
 );

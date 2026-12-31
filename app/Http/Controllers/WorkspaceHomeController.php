@@ -13,7 +13,6 @@ use App\Models\Machine;
 use App\Models\MachinePackageUpdate;
 use App\Models\MachineVulnerability;
 use App\Models\Monitor;
-use App\Models\User;
 use App\Models\Vulnerability;
 use App\Models\WorkflowRun;
 use App\Models\Workspace;
@@ -61,9 +60,6 @@ class WorkspaceHomeController extends Controller
     private const int INFRA_MACHINES = 48;
 
     private const int INFRA_SERVICES = 6;
-
-    /** Members the next dashboard's Home lists by name; past these they're counted. */
-    private const int HOME_MEMBERS = 6;
 
     public function __invoke(Request $request, Workspace $workspace, WorkspaceHealth $health): Response|RedirectResponse
     {
@@ -140,36 +136,12 @@ class WorkspaceHomeController extends Controller
             'busiest' => fn () => $this->busiest($machines),
             // The new dashboard opens on everything you run: each machine and the services on it.
             'infra' => fn () => $request->user()->dashboard_design === 'new' ? $this->infra($machines) : null,
-            // The next dashboard lists the workspace's people in Home's side column.
-            'members' => fn () => $request->user()->dashboard_design === 'next' ? $this->members($workspace) : null,
             'security' => $securityOf,
             'backups' => fn () => $this->backups($machines, $recentBackupsOf()),
             'panelUpdate' => Edition::installAdmin($request->user(), $workspace) ? PanelUpdates::notice() : null,
             'supportAsk' => SupportAsk::for($workspace, $request->user(), $machines->count()),
             ...app(Extensions::class)->pagePropsFor('workspace/Home', $request, $workspace),
         ]);
-    }
-
-    /**
-     * The next dashboard's people on Home: members who sign in, not service accounts.
-     *
-     * @return array{people: list<array{id: int, name: string, avatar: string|null}>, total: int}
-     */
-    private function members(Workspace $workspace): array
-    {
-        $people = $workspace->members()->whereNull('service_for_workspace_id');
-        $total = (clone $people)->count();
-
-        return [
-            'people' => array_values($people->orderBy('name')->limit(self::HOME_MEMBERS)->get()
-                ->map(fn (User $member) => [
-                    'id' => $member->id,
-                    'name' => $member->name,
-                    'avatar' => $member->avatar,
-                ])
-                ->all()),
-            'total' => $total,
-        ];
     }
 
     /**

@@ -6,7 +6,6 @@ import DashTray from '@/components/dash/DashTray.vue';
 import type { HomeOverview } from '@/components/home/home';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
 import type { FilledIconName } from '@/components/icons/filledIcons';
-import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import { onWorkspace } from '@/lib/workspaceRoute';
 import machinesRoutes from '@/routes/workspace/machines';
 import monitorsRoutes from '@/routes/workspace/monitors';
@@ -40,14 +39,6 @@ type Figure = {
 const dots = {
     red: 'bg-status-down',
     blue: 'bg-status-deploying',
-};
-
-// The next dashboard draws the figures as four pale cards, blue and violet in turn, with dark
-// type in light and dark mode alike, so their dots keep colours that read on the pale ground.
-const { isNext } = useDashboardDesign();
-const cardDots = {
-    red: 'bg-(--dash-next-card-red)',
-    blue: 'bg-(--dash-next-card-blue)',
 };
 
 function allowance(): string {
@@ -214,52 +205,7 @@ const figures = computed<Figure[]>(() => [
 </script>
 
 <template>
-    <section v-if="isNext" class="@container" :aria-label="$t('Overview')">
-        <dl
-            class="grid grid-cols-1 gap-4 @lg:grid-cols-2 @4xl:grid-cols-4 @4xl:gap-7"
-        >
-            <div
-                v-for="(figure, index) in figures"
-                :key="figure.key"
-                class="relative flex min-w-0 flex-col gap-2 rounded-[16px] p-6 text-(--dash-next-card-ink)"
-                :class="
-                    index % 2 === 0
-                        ? 'bg-(--dash-next-card-a)'
-                        : 'bg-(--dash-next-card-b)'
-                "
-            >
-                <dt class="min-w-0 truncate text-[14px]/5 font-semibold">
-                    <Link
-                        :href="figure.href"
-                        class="after:absolute after:inset-0 after:rounded-[16px] focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-offset-2 focus-visible:after:outline-(--ds-ring)"
-                        >{{ figure.label }}</Link
-                    >
-                </dt>
-                <dd class="flex min-w-0 items-baseline gap-1.5">
-                    <span class="text-[24px]/9 font-semibold tabular-nums">{{
-                        figure.value
-                    }}</span>
-                    <span
-                        v-if="figure.suffix"
-                        class="truncate text-[12px]/[18px] opacity-60"
-                        >{{ figure.suffix }}</span
-                    >
-                </dd>
-                <dd
-                    class="flex min-w-0 items-center gap-1.5 text-[12px]/[18px] opacity-80"
-                >
-                    <span
-                        v-if="figure.dot"
-                        class="size-1.5 shrink-0 rounded-full"
-                        :class="cardDots[figure.dot]"
-                        aria-hidden="true"
-                    />
-                    <span class="truncate">{{ figure.foot }}</span>
-                </dd>
-            </div>
-        </dl>
-    </section>
-    <DashTray v-else icon="house-fill" :title="$t('Overview')">
+    <DashTray icon="house-fill" :title="$t('Overview')">
         <template #meta>{{ $t('live') }}</template>
         <div class="@container">
             <dl class="grid grid-cols-2 @3xl:grid-cols-4">

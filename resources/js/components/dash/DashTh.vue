@@ -1,8 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
 import type { FilledIconName } from '@/components/icons/filledIcons';
-import { useDashboardDesign } from '@/composables/useDashboardDesign';
 
 const {
     icon,
@@ -29,26 +27,12 @@ defineSlots<{
     lead?: () => unknown;
     trail?: () => unknown;
 }>();
-
-// The next dashboard's headers: 12px names at 40% white over a 20% rule, no column lines and
-// no icons.
-const { isNext } = useDashboardDesign();
-const label = computed(() =>
-    isNext.value
-        ? 'text-[12px]/[18px] font-normal'
-        : 'text-[13px]/5 font-medium tracking-[-0.01em]',
-);
 </script>
 
 <template>
     <th
         scope="col"
-        class="h-10 p-0 align-middle font-normal"
-        :class="
-            isNext
-                ? 'border-b border-b-edge-strong'
-                : 'border-r-[0.5px] border-b-[0.5px] border-r-edge-cell border-b-edge'
-        "
+        class="h-10 border-r-[0.5px] border-b-[0.5px] border-r-edge-cell border-b-edge p-0 align-middle font-normal"
         :aria-sort="
             sortable
                 ? sortDir === 'asc'
@@ -75,21 +59,14 @@ const label = computed(() =>
                 class="flex h-full min-w-0 cursor-pointer items-center gap-2 rounded-[5px] text-left hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--ds-ring)"
                 @click="emit('sort')"
             >
-                <FilledIcon
-                    v-if="icon && !isNext"
-                    :name="icon"
-                    class="text-fg-muted"
-                />
+                <FilledIcon v-if="icon" :name="icon" class="text-fg-muted" />
                 <span
-                    class="truncate whitespace-nowrap"
-                    :class="[
-                        label,
+                    class="truncate text-[13px]/5 font-medium tracking-[-0.01em] whitespace-nowrap"
+                    :class="
                         sortDir !== null
                             ? 'text-fg-primary'
-                            : isNext
-                              ? 'text-fg-muted'
-                              : 'text-fg-secondary',
-                    ]"
+                            : 'text-fg-secondary'
+                    "
                 >
                     <slot />
                 </span>
@@ -111,17 +88,9 @@ const label = computed(() =>
                 />
             </button>
             <template v-else>
-                <FilledIcon
-                    v-if="icon && !isNext"
-                    :name="icon"
-                    class="text-fg-muted"
-                />
+                <FilledIcon v-if="icon" :name="icon" class="text-fg-muted" />
                 <span
-                    class="truncate whitespace-nowrap"
-                    :class="[
-                        label,
-                        isNext ? 'text-fg-muted' : 'text-fg-secondary',
-                    ]"
+                    class="truncate text-[13px]/5 font-medium tracking-[-0.01em] whitespace-nowrap text-fg-secondary"
                 >
                     <slot />
                 </span>

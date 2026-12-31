@@ -17,8 +17,6 @@ import HomeOverview from '@/components/home/HomeOverview.vue';
 import HomeRecentDeploys from '@/components/home/HomeRecentDeploys.vue';
 import type { HomeDeploy } from '@/components/home/HomeRecentDeploys.vue';
 import HomeSecurity from '@/components/home/HomeSecurity.vue';
-import HomeSideColumn from '@/components/home/HomeSideColumn.vue';
-import type { HomeMember } from '@/components/home/HomeSideColumn.vue';
 import HomeStartCard from '@/components/home/HomeStartCard.vue';
 import type {
     HomeBackups as Backups,
@@ -30,7 +28,6 @@ import type {
 import MachineConnector from '@/components/home/MachineConnector.vue';
 import NewProjectDialog from '@/components/home/NewProjectDialog.vue';
 import SupportAsk from '@/components/workspace/SupportAsk.vue';
-import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import { useFreshNav } from '@/composables/useFreshNav';
 import { useWhenVisible } from '@/composables/useWhenVisible';
 import { onWorkspace } from '@/lib/workspaceRoute';
@@ -59,15 +56,9 @@ type Props = {
     } | null;
     /** The new dashboard only: every machine and what runs on it. */
     infra?: { machines: InfraMachine[]; more: number } | null;
-    /** The next dashboard only: the workspace's people, for the side column. */
-    members?: { people: HomeMember[]; total: number } | null;
 };
 
 const props = defineProps<Props>();
-
-// The next dashboard moves what needs a look, recent deploys and the people to a side column
-// on wide screens (xl and up); below that they stay on the page.
-const { isNext } = useDashboardDesign();
 const page = usePage<{ workspaceAccess: WorkspaceAccess | null }>();
 
 const canManage = computed(
@@ -167,7 +158,6 @@ function poll(): void {
                         'security',
                         'backups',
                         'infra',
-                        'members',
                     ],
                     onFinish: poll,
                 });
@@ -267,7 +257,7 @@ onBeforeUnmount(() => {
             </p>
         </div>
 
-        <div class="flex min-w-0 flex-col" :class="isNext ? 'gap-7' : 'gap-3'">
+        <div class="flex min-w-0 flex-col gap-3">
             <HomeNotice
                 v-if="showMarketplace"
                 :href="marketplaceHref"
@@ -315,30 +305,18 @@ onBeforeUnmount(() => {
                     :workspace="workspace"
                     :license-machines="licenseMachines"
                 />
-                <div
-                    class="flex min-w-0 flex-col @4xl:flex-row"
-                    :class="isNext ? 'gap-7' : 'gap-3'"
-                >
+                <div class="flex min-w-0 flex-col gap-3 @4xl:flex-row">
                     <HomeAttention
                         :issues="issues"
                         :can-dismiss="canManage"
                         class="@4xl:flex-1"
-                        :class="{ 'xl:hidden': isNext }"
                     />
                     <HomeBusiest
                         :machines="busiest"
-                        class="@4xl:shrink-0"
-                        :class="
-                            isNext
-                                ? 'xl:w-auto! xl:flex-1 @4xl:w-[430px]'
-                                : '@4xl:w-[430px]'
-                        "
+                        class="@4xl:w-[430px] @4xl:shrink-0"
                     />
                 </div>
-                <div
-                    class="grid min-w-0 @3xl:grid-cols-2"
-                    :class="isNext ? 'gap-7' : 'gap-3'"
-                >
+                <div class="grid min-w-0 gap-3 @3xl:grid-cols-2">
                     <HomeSecurity :security="security" />
                     <HomeBackups :backups="backups" />
                 </div>
@@ -346,19 +324,9 @@ onBeforeUnmount(() => {
             <HomeRecentDeploys
                 :slug="workspace.slug"
                 :deploys="recentDeploys"
-                :class="{ 'xl:hidden': isNext }"
             />
         </div>
     </div>
-
-    <Teleport v-if="isNext" defer to="#dash-side-column">
-        <HomeSideColumn
-            :issues="issues"
-            :deploys="recentDeploys"
-            :members="members ?? null"
-            :slug="workspace.slug"
-        />
-    </Teleport>
 
     <HomeStartCard v-if="!hasMachines && canManage" @connect="connect" />
     <MachineConnector v-if="canManage" ref="connector" />

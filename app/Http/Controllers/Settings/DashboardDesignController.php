@@ -10,11 +10,8 @@ use Illuminate\Validation\Rule;
 
 class DashboardDesignController extends Controller
 {
-    /**
-     * The classic dashboard, the new one that matches the website, and next: a flat dashboard with
-     * cards and a side column on Home. Classic is stored as null.
-     */
-    public const DESIGNS = ['classic', 'new', 'next'];
+    /** The classic dashboard, and the new one that matches the website. Classic is stored as null. */
+    public const DESIGNS = ['classic', 'new'];
 
     #[NotAudited('Personal: which design your own dashboard uses')]
     public function __invoke(Request $request): RedirectResponse

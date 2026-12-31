@@ -9,7 +9,6 @@ import {
     DropdownMenuLabel,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import { PAGE_SIZES } from '@/composables/usePagination';
 
 const { total, pages } = defineProps<{ total: number; pages: number }>();
@@ -20,26 +19,14 @@ const from = computed(() =>
     total === 0 ? 0 : (page.value - 1) * pageSize.value + 1,
 );
 const to = computed(() => Math.min(total, page.value * pageSize.value));
-
-// The next dashboard's page steps are flat 28px squares, and the bar has no line above it.
-const { isNext } = useDashboardDesign();
-const step = computed(() => [
-    'flex cursor-pointer items-center justify-center rounded-[8px] text-fg-secondary transition-colors duration-150 hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--ds-ring) disabled:cursor-default disabled:opacity-40 disabled:hover:text-fg-secondary',
-    isNext
-        ? 'size-7 hover:bg-surface-hover disabled:hover:bg-transparent'
-        : 'size-8 border-[0.5px] border-edge-control bg-surface-control',
-]);
+const step =
+    'flex size-8 cursor-pointer items-center justify-center rounded-[8px] border-[0.5px] border-edge-control bg-surface-control text-fg-secondary transition-colors duration-150 hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--ds-ring) disabled:cursor-default disabled:opacity-40 disabled:hover:text-fg-secondary';
 </script>
 
 <template>
     <nav
         v-if="total > PAGE_SIZES[0]!"
-        class="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3 font-ui"
-        :class="
-            isNext
-                ? 'text-[12px]/[18px]'
-                : 'border-t-[0.5px] border-edge text-[13px]/5 tracking-[-0.01em]'
-        "
+        class="flex flex-wrap items-center gap-x-4 gap-y-2 border-t-[0.5px] border-edge px-5 py-3 font-ui text-[13px]/5 tracking-[-0.01em]"
         :aria-label="$t('Pages')"
     >
         <DropdownMenu>

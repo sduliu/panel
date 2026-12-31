@@ -36,7 +36,7 @@ const slotParts = import.meta.glob<Component>(
             :title="$t('Dashboard')"
             :description="
                 $t(
-                    'The new dashboard puts each page on its own panel, with search at the top. Next is flat, with cards and a side column on Home, and is still being built. You can switch back at any time, and only you see the change.',
+                    'The new dashboard puts each page on its own panel, with search at the top. You can switch back at any time, and only you see the change.',
                 )
             "
             :icon="LayoutDashboard"
@@ -48,7 +48,6 @@ const slotParts = import.meta.glob<Component>(
             >
                 <button
                     v-for="[value, label] in [
-                        ['next', 'Next design'],
                         ['new', 'New'],
                         ['classic', 'Classic'],
                     ] as const"
