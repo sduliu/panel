@@ -4,9 +4,11 @@ namespace App\Http\Middleware;
 
 use App\Http\Controllers\GitHubAppSetupController;
 use App\Mcp\Install\PanelReleases;
+use App\Models\AgentTask;
 use App\Models\Workspace;
 use App\Support\Admin\Impersonation;
 use App\Support\Brand;
+use App\Support\ClassicDashboard;
 use App\Support\Docs\DocsUrl;
 use App\Support\Edition;
 use App\Support\Extensions\Extensions;
@@ -14,6 +16,7 @@ use App\Support\Extensions\MarketingSite;
 use App\Support\GitHub\GitHubApp;
 use App\Support\InstallPing;
 use App\Support\Mobile\MobileLayout;
+use App\Support\Mobile\NativeApp;
 use App\Support\SetupGuide;
 use App\Support\Theme\DashboardTheme;
 use App\Support\Updates\PanelUpdates;
@@ -21,6 +24,7 @@ use App\Support\Workspaces\Dashboard;
 use App\Support\Workspaces\DashboardRail;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Route as Router;
 use Inertia\Middleware;
 
@@ -55,7 +59,9 @@ class HandleInertiaRequests extends Middleware
 
     public function version(Request $request): ?string
     {
-        $version = parent::version($request);
+        $version = ClassicDashboard::chosenBy($request->user())
+            ? ClassicDashboard::version()
+            : parent::version($request);
 
         return $this->isMarketing($request) ? 'marketing-'.$version : $version;
     }
@@ -72,6 +78,24 @@ class HandleInertiaRequests extends Middleware
             }
 
             return $setup ??= SetupGuide::sidebar($workspace, $request->user());
+        };
+
+        $mine = null;
+        $workspaces = function () use ($request, &$mine): array {
+            return $mine ??= $request->user()?->workspaces()
+                ->orderBy('name')
+                ->get()
+                ->map(fn (Workspace $workspace) => [
+                    'id' => $workspace->id,
+                    'name' => $workspace->name,
+                    'slug' => $workspace->slug,
+                    'host' => $workspace->host(),
+                    'url' => $workspace->url(),
+                    'switchUrl' => route('workspace.switch', ['workspace' => $workspace->slug]),
+                    'logoUrl' => $workspace->logoUrl(),
+                    'pinnedAt' => $workspace->pivot->pinned_at === null ? null : (string) $workspace->pivot->pinned_at,
+                ])
+                ->all() ?? [];
         };
 
         $shared = [
@@ -94,20 +118,18 @@ class HandleInertiaRequests extends Middleware
             'auth' => [
                 'user' => $request->user(),
             ],
-            'workspaces' => fn () => $request->user()?->workspaces()
-                ->orderBy('name')
-                ->get()
-                ->map(fn (Workspace $workspace) => [
-                    'id' => $workspace->id,
-                    'name' => $workspace->name,
-                    'slug' => $workspace->slug,
-                    'host' => $workspace->host(),
-                    'url' => $workspace->url(),
-                    'switchUrl' => route('workspace.switch', ['workspace' => $workspace->slug]),
-                    'logoUrl' => $workspace->logoUrl(),
-                    'pinnedAt' => $workspace->pivot->pinned_at === null ? null : (string) $workspace->pivot->pinned_at,
-                ])
-                ->all() ?? [],
+            'workspaces' => $workspaces,
+            // Outside a workspace. A page's own `workspace` and `workspaces` replace the shared ones and can be
+            // someone else's, so the account menu can't work this out from them.
+            'accountSettingsUrl' => function () use ($request, $workspaces): ?string {
+                if ($request->user() === null || self::workspacePage($request) !== null) {
+                    return null;
+                }
+
+                $home = Arr::first($workspaces(), fn (array $workspace) => $workspace['pinnedAt'] !== null) ?? Arr::first($workspaces());
+
+                return $home === null ? route('profile.edit') : $home['url'].'/settings/profile';
+            },
             'extensions' => function () use ($request): ?array {
                 $workspace = self::workspacePage($request);
 
@@ -157,8 +179,17 @@ class HandleInertiaRequests extends Middleware
             'githubAppSetup' => fn () => $request->routeIs('workspace.*') && ($workspace = $request->route('workspace')) instanceof Workspace
                 && GitHubAppSetupController::canManage($request->user(), $workspace),
             'agentsPreview' => (bool) config('serveros.agents'),
+            'nativeApp' => NativeApp::is($request),
             'mobileLayout' => fn () => MobileLayout::enabled($request->user()),
             'serverlessEnabled' => (bool) config('serverless.enabled'),
+            // Few people use agents, so the sidebar lists them only where there's something on the page.
+            'navInUse' => function () use ($request): ?array {
+                $workspace = self::workspacePage($request);
+
+                return $workspace === null || $request->user() === null ? null : [
+                    'agents' => (bool) config('serveros.agents') && AgentTask::query()->where('workspace_id', $workspace->id)->exists(),
+                ];
+            },
             'panelVersion' => fn () => $request->user() === null ? null : InstallPing::version(),
             'sidebarOpen' => ! $request->hasCookie('sidebar_state') || $request->cookie('sidebar_state') === 'true',
             'staff' => fn () => [

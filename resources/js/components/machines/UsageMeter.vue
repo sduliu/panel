@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import MeterBlocks from '@/components/machines/MeterBlocks.vue';
 import { loadOf } from '@/components/machines/machineFormat';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 
 const { percent, quiet = false } = defineProps<{
     percent: number;
@@ -8,6 +10,9 @@ const { percent, quiet = false } = defineProps<{
 }>();
 
 defineSlots<{ default?: () => unknown }>();
+
+// The new dashboard's meter is a row of blocks, drawn on the same grid as the robots beside it.
+const { isNew } = useDashboardDesign();
 
 const load = computed(() => loadOf(percent));
 const width = computed(() =>
@@ -28,8 +33,10 @@ const fill = computed(() =>
 
 <template>
     <span class="flex items-center gap-2.5">
+        <MeterBlocks v-if="isNew" :percent="percent" :quiet="quiet" />
         <span
-            class="relative h-1 w-9 shrink-0 overflow-hidden rounded-[2px] bg-[#e6e6e6] dark:bg-[#2e2e2e]"
+            v-else
+            class="relative h-1 w-9 shrink-0 overflow-hidden rounded-[2px] bg-(color:--light-e6) dark:bg-(color:--dark-2e)"
             aria-hidden="true"
         >
             <span

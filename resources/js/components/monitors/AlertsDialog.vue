@@ -9,6 +9,7 @@ import {
     DialogDescription,
     DialogTitle,
 } from '@/components/ui/dialog';
+import GuideButton from '@/components/docs/GuideButton.vue';
 import { Input } from '@/components/ui/input';
 import AppButton from '@/components/workspace/AppButton.vue';
 import SubmitButton from '@/components/workspace/SubmitButton.vue';
@@ -23,6 +24,8 @@ const props = defineProps<{
         muted?: string[];
         telegram?: { chat: string | null; set: boolean };
     };
+    /** Something to know first, about the chat app this was opened for. */
+    note?: string | null;
 }>();
 
 const open = defineModel<boolean>('open', { default: false });
@@ -52,11 +55,20 @@ const kinds = [
         hint: trans('Not when you stop it, or a deploy or Swarm replaces it.'),
     },
     { key: 'deploys', label: trans('A deploy fails'), hint: null },
-    { key: 'backups', label: trans('A backup fails'), hint: null },
+    {
+        key: 'backups',
+        label: trans('A backup fails or is late'),
+        hint: trans('And once, when a machine holds data and has no backups.'),
+    },
     {
         key: 'monitors',
         label: trans('A monitor goes down'),
         hint: trans('And two weeks before a certificate expires.'),
+    },
+    {
+        key: 'charts',
+        label: trans('A chart goes past its limit'),
+        hint: trans('The alerts you set up in Monitoring › Alerts.'),
     },
     { key: 'workflows', label: trans('A workflow fails'), hint: null },
     {
@@ -168,7 +180,7 @@ function submit(): void {
             <form class="flex flex-col" @submit.prevent="submit">
                 <div class="flex flex-col gap-1 px-5 pt-5">
                     <DialogTitle class="text-base/6 font-semibold">
-                        {{ ' ' + $t('Alerts') + ' ' }}
+                        {{ ' ' + $t('Alert settings') + ' ' }}
                     </DialogTitle>
                     <DialogDescription
                         class="text-[13px]/5 text-(--ds-text-muted)"
@@ -181,6 +193,17 @@ function submit(): void {
                             ' '
                         }}
                     </DialogDescription>
+                    <GuideButton
+                        class="mt-1.5 self-start"
+                        to="/guides/monitors#alerts"
+                        :label="$t('How alerts work')"
+                    />
+                    <p
+                        v-if="note"
+                        class="mt-1 text-[13px]/5 text-pretty text-fg-secondary"
+                    >
+                        {{ note }}
+                    </p>
                 </div>
 
                 <div

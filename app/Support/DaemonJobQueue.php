@@ -30,6 +30,7 @@ use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Integrations\Sentry\SentryReleases;
 use App\Support\Machines\MachineMoves;
 use App\Support\Machines\MachinePolicies;
+use App\Support\Otel\AppVariables;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -875,6 +876,14 @@ class DaemonJobQueue
         return self::backupKeepReleased() && self::atLeast($machine, (string) config('daemon.backup_keep_since'));
     }
 
+    /** Whether the daemon can remove its oldest backups at an S3 destination (`destination_keep`). */
+    public static function canKeepAtDestination(Machine $machine): bool
+    {
+        $since = config('daemon.destination_keep_since');
+
+        return is_string($since) && $since !== '' && self::atLeast($machine, $since);
+    }
+
     public static function canLimitResources(Machine $machine): bool
     {
         return self::atLeast($machine, (string) config('daemon.resource_limits_since'));
@@ -889,6 +898,18 @@ class DaemonJobQueue
     public static function canDeployBuild(Machine $machine): bool
     {
         return self::atLeast($machine, (string) config('daemon.deploy_build_since'));
+    }
+
+    /**
+     * Whether the daemon stops the live version of an app that writes to a
+     * volume before it starts a new one, unless the deploy says `overlap`.
+     * Older ones run both on the same files for a moment.
+     */
+    public static function stopsForVolumes(Machine $machine): bool
+    {
+        $since = config('daemon.overlap_since');
+
+        return is_string($since) && $since !== '' && self::atLeast($machine, $since);
     }
 
     public static function canUseRegistryLogins(Machine $machine): bool
@@ -1023,6 +1044,18 @@ class DaemonJobQueue
         return self::atLeast($machine, (string) config('daemon.site_options_since'));
     }
 
+    /** Whether paths on a domain can go to other apps at all here (DAEMON_SITE_PATHS_SINCE isn't emptied). */
+    public static function sitePathsReleased(): bool
+    {
+        return (string) config('daemon.site_paths_since') !== '';
+    }
+
+    /** Whether the machine's daemon can send a path on an app's domain to another app. */
+    public static function canRoutePaths(Machine $machine): bool
+    {
+        return self::sitePathsReleased() && self::atLeast($machine, (string) config('daemon.site_paths_since'));
+    }
+
     public static function canCollectTraffic(Machine $machine): bool
     {
         return self::atLeast($machine, (string) config('daemon.traffic_since'));
@@ -1101,6 +1134,10 @@ class DaemonJobQueue
         }
         if ($secretEnv !== []) {
             $command['job']['env'] = [...(array) ($command['job']['env'] ?? []), ...$secretEnv];
+        }
+
+        if ($record->kind === 'deploy' && is_array($command['job'] ?? null) && ($otel = AppVariables::for($machine, $command['job'])) !== []) {
+            $command['job']['env'] = [...(array) ($command['job']['env'] ?? []), ...$otel];
         }
 
         if (is_array($command['job'] ?? null)) {

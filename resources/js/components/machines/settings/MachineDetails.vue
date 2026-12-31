@@ -220,6 +220,8 @@ const lan = computed(() => privateAddress(props.machine));
         panel-class="gap-1 px-[18px] pt-3 pb-1"
         icon="settings-fill"
         :title="$t('General')"
+        guide="/guides/tags"
+        :guide-label="$t('What are tags and environments for?')"
     >
         <SettingsRow
             :label="$t('Name')"
@@ -267,7 +269,7 @@ const lan = computed(() => privateAddress(props.machine));
 
         <SettingsRow :label="$t('Icon')" :error="iconError">
             <span
-                class="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-[7px] border-[0.5px] border-[#d4d4d4] bg-[#f2f2f2] shadow-card dark:border-[#383838] dark:bg-[#242424]"
+                class="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-[7px] border-[0.5px] border-(color:--light-d4) bg-(color:--light-f2) shadow-card dark:border-(color:--dark-38) dark:bg-(color:--dark-24)"
             >
                 <img
                     v-if="machine.iconUrl"
@@ -323,6 +325,8 @@ const lan = computed(() => privateAddress(props.machine));
         panel-class="gap-1 px-[18px] pt-3 pb-1"
         icon="globe-fill"
         :title="$t('Where it runs')"
+        guide="/guides/machines#tags-and-details"
+        :guide-label="$t('What’s a tier?')"
     >
         <SettingsRow :label="$t('Provider')" :error="form.errors.provider">
             <div v-if="typingProvider" class="dash-field w-[232px] max-w-full">

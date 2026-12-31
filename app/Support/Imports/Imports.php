@@ -12,6 +12,7 @@ use App\Models\Machine;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\DaemonJobQueue;
+use App\Support\Imports\Dokploy\DokployData;
 use App\Support\Imports\Dokploy\DokployPreview;
 use App\Support\Projects\Placement;
 use App\Support\Projects\ProjectNetwork;
@@ -74,6 +75,15 @@ final class Imports
     }
 
     /**
+     * Whether it's moving, or copying data, from what it read: that isn't
+     * replaced, and its machine isn't changed, until it's done.
+     */
+    public static function inUse(Import $import): bool
+    {
+        return MoveImport::underway($import) || $import->items()->whereIn('data_state', DokployData::BUSY)->exists();
+    }
+
+    /**
      * Reads an import again with what it's given anew (the key or the
      * passphrase isn't kept once it's read), keeping what it read until the
      * new read is in. Changes made on the platform since show in what would move.
@@ -86,6 +96,24 @@ final class Imports
         ReadImport::dispatch($import->id);
 
         return $import->refresh();
+    }
+
+    /**
+     * What the import dialog offers: the machines to move to (those running
+     * Dokploy or Coolify first in mind), and the imports to go back to.
+     *
+     * @return array{machines: list<array{id: int, name: string, platform: string|null}>, imports: list<array<string, mixed>>}
+     */
+    public static function setup(Workspace $workspace): array
+    {
+        $installs = Installs::machines($workspace);
+
+        return [
+            'machines' => array_values($workspace->machines()->orderBy('name')->get(['id', 'name'])
+                ->map(fn (Machine $machine) => ['id' => $machine->id, 'name' => $machine->name, 'platform' => $installs[$machine->id] ?? null])
+                ->all()),
+            'imports' => self::recent($workspace),
+        ];
     }
 
     /**

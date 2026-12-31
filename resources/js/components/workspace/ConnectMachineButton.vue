@@ -7,6 +7,7 @@ import type { Component } from 'vue';
 import BrandLogo from '@/components/dash/BrandLogo.vue';
 import DashButton from '@/components/dash/DashButton.vue';
 import ExtensionSlot from '@/components/ExtensionSlot.vue';
+import GuideButton from '@/components/docs/GuideButton.vue';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
 import TagPicker from '@/components/tags/TagPicker.vue';
 import type { Tag } from '@/components/tags/tags';
@@ -154,7 +155,7 @@ type Token = { text: string; tone: Tone };
 // and the pipe, the end-of-options -- and line breaks quiet.
 const TONES: Record<Tone, string> = {
     plain: '',
-    command: 'text-[#4455d9] dark:text-[#8c98ff]',
+    command: 'text-[#4c5ee6] dark:text-[#a3b0e5]',
     flag: 'text-[#7c4dff] dark:text-[#c4a8ff]',
     key: 'text-[#7c4dff] dark:text-[#c4a8ff]',
     string: 'text-[#16794a] dark:text-[#7dd3a8]',
@@ -491,6 +492,11 @@ const fieldClass =
                         $t('Any Linux server you manage, from any provider.')
                     }}</DialogDescription>
                 </span>
+                <GuideButton
+                    to="/guides/installing-the-daemon#what-the-installer-does"
+                    :label="$t('What does it install?')"
+                    folds
+                />
                 <DialogClose
                     class="-mt-1 -mr-1.5 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-(--ds-ring)"
                     :aria-label="$t('Close')"
@@ -923,8 +929,7 @@ const fieldClass =
                         target="_blank"
                         rel="noopener"
                         class="text-fg-secondary underline underline-offset-2 hover:text-fg-primary"
-                        >{{ $t('Read the install script') }}</a
-                    >.
+                        >{{ $t('Read the install script') }}</a>.
                 </p>
                 <ExtensionSlot
                     name="workspace/ConnectMachine/footer"

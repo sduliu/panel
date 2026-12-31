@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import BoxSection from '@/components/dash/BoxSection.vue';
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
-import { Ellipsis, Plus, X } from '@lucide/vue';
+import { ArrowUpRight, Ellipsis, Plus, X } from '@lucide/vue';
 import { trans } from 'laravel-vue-i18n';
 import {
     computed,
@@ -32,6 +33,8 @@ import DashHeader from '@/components/dash/DashHeader.vue';
 import DashTab from '@/components/dash/DashTab.vue';
 import DashTabs from '@/components/dash/DashTabs.vue';
 import StatusBadge from '@/components/dash/StatusBadge.vue';
+import GuideButton from '@/components/docs/GuideButton.vue';
+import HomeNotice from '@/components/home/HomeNotice.vue';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
 import type { FilledIconName } from '@/components/icons/filledIcons';
 import InputError from '@/components/InputError.vue';
@@ -75,6 +78,7 @@ import type {
     LinkedDatabase,
     LogSummary,
     ServiceApp,
+    ServiceAddress,
     ServiceDomainInfo,
     ServiceStack,
     ServiceUsage as Usage,
@@ -102,14 +106,17 @@ import DangerButton from '@/components/workspace/DangerButton.vue';
 import ImageUploadField from '@/components/workspace/ImageUploadField.vue';
 import SubmitButton from '@/components/workspace/SubmitButton.vue';
 import TickBox from '@/components/workspace/TickBox.vue';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import { usePathTab } from '@/composables/usePathTab';
 import { useZipUpload } from '@/composables/useZipUpload';
 import { describe, errorMessage, jobReason, reasonIn } from '@/lib/errors';
+import type { Guide } from '@/lib/guides';
 import { toast } from '@/lib/toast';
 import { onWorkspace } from '@/lib/workspaceRoute';
 import appsRoutes from '@/routes/workspace/apps';
 import fixesRoutes from '@/routes/workspace/fixes';
 import logsRoutes from '@/routes/workspace/logs';
+import backupsRoutes from '@/routes/workspace/backups';
 import machinesRoutes from '@/routes/workspace/machines';
 import servicesRoutes from '@/routes/workspace/services';
 import type { Workspace, WorkspaceAccess } from '@/types';
@@ -143,6 +150,8 @@ const props = defineProps<{
     stats: ServiceStat | null;
     removable: boolean;
     inspect: { available: boolean } | null;
+    /** It holds data, and its machine has no backup schedule. */
+    notBackedUp: boolean;
     database: { engine: 'postgres' | 'mysql' } | null;
     clone: { unavailable: string | null; name: string; port: number } | null;
     links: string[];
@@ -163,6 +172,8 @@ const props = defineProps<{
     };
     app: ServiceApp | null;
     composeDomain: ServiceDomainInfo | null;
+    /** Where something ServerOS deployed answers, or how to give it an address. */
+    address: ServiceAddress | null;
     deploy?: AppDeploy | null;
     deployHistory?: DeployRow[];
     siteTraffic: ExistingSitesTrafficProps | null;
@@ -231,6 +242,9 @@ const domainCloudflare = computed(() => {
 const machineUrl = computed(
     () => onWorkspace(machinesRoutes.show(machineArgs.value)).url,
 );
+const backupsUrl = computed(
+    () => onWorkspace(backupsRoutes.index(props.workspace.slug)).url,
+);
 const servicesUrl = computed(
     () => onWorkspace(servicesRoutes.index(props.workspace.slug)).url,
 );
@@ -278,6 +292,7 @@ const logo = computed(() =>
         : `${props.service.name} ${props.service.details?.image ?? ''}`,
 );
 
+const { isNew } = useDashboardDesign();
 const chips = computed(() => {
     const list: {
         key: string;
@@ -377,6 +392,15 @@ const tab = usePathTab(
 );
 
 type TabItem = { key: TabKey; label: string; icon: FilledIconName };
+
+const tabGuides: Partial<Record<TabKey, Guide>> = {
+    deploys: '/guides/updating-an-app',
+    settings: '/guides/updating-an-app#change-how-its-built-and-run',
+    traffic: '/guides/machines#counting-traffic',
+    logs: '/guides/logs',
+    files: '/guides/machines#files',
+    database: '/guides/services#the-database',
+};
 
 const appTabs = computed<TabItem[]>(() =>
     deployState.value
@@ -998,28 +1022,37 @@ function bareDomain(value: string): string {
         .replace(/:\d+$/, '');
 }
 
+// What can be given a domain: an app, or a ready-made service with a page to open.
+const movable = computed(() => props.app ?? props.address);
+const mentions = computed(() => props.app?.mentions ?? []);
+const usesFree = computed(
+    () =>
+        !!props.address?.free &&
+        bareDomain(newDomain.value) === props.address.free,
+);
+
 const servesWildcard = computed(() => {
-    const domains = props.app?.domains ?? [];
+    const domains = movable.value?.domains ?? [];
 
     return domains.length > 0 && domains.includes(`*.${domains[0]}`);
 });
 
 const movingAway = computed(
     () =>
-        !!props.app?.domains.length &&
-        bareDomain(newDomain.value) !== props.app.domains[0],
+        !!movable.value?.domains.length &&
+        bareDomain(newDomain.value) !== movable.value.domains[0],
 );
 
 // Every domain the app answers on, beside the main one and its wildcard.
 const otherDomains = computed(() =>
-    (props.app?.domains ?? []).slice(1).filter((d) => !d.startsWith('*.')),
+    (movable.value?.domains ?? []).slice(1).filter((d) => !d.startsWith('*.')),
 );
 
 const domainsChanged = computed(() => {
     const others = moveOthers.value.join(' ');
 
     return (
-        bareDomain(newDomain.value) !== (props.app?.domains[0] ?? '') ||
+        bareDomain(newDomain.value) !== (movable.value?.domains[0] ?? '') ||
         moveWildcard.value !== servesWildcard.value ||
         others !== otherDomains.value.join(' ')
     );
@@ -1047,7 +1080,7 @@ function removeOther(domain: string): void {
 }
 
 function openMove(): void {
-    newDomain.value = props.app?.domains[0] ?? '';
+    newDomain.value = movable.value?.domains[0] ?? props.address?.free ?? '';
     moveOthers.value = [...otherDomains.value];
     newOther.value = '';
     otherError.value = null;
@@ -1079,7 +1112,7 @@ watch([newDomain, moveWildcard], ([value]) => {
 });
 
 async function moveDomain(): Promise<void> {
-    if (!props.app || moveBusy.value) return;
+    if (!movable.value || moveBusy.value) return;
     // A domain typed but not added yet is meant to be in the list.
     if (newOther.value.trim()) {
         addOther();
@@ -1090,7 +1123,12 @@ async function moveDomain(): Promise<void> {
 
     try {
         const json = await zip.post(
-            onWorkspace(appsRoutes.domain(appArgs.value)).url,
+            onWorkspace(
+                appsRoutes.domain({
+                    ...machineArgs.value,
+                    service: movable.value.service,
+                }),
+            ).url,
             JSON.stringify({
                 domain: newDomain.value,
                 wildcard: moveWildcard.value,
@@ -1105,7 +1143,9 @@ async function moveDomain(): Promise<void> {
                 ? trans('Moving to :bareDomain…', {
                       bareDomain: String(bareDomain(newDomain.value)),
                   })
-                : trans('Updating domains…'),
+                : movable.value.domains.length
+                  ? trans('Updating domains…')
+                  : trans('Setting up its address…'),
         );
         router.visit(jobUrl(json.jobId));
     } catch (cause) {
@@ -1271,6 +1311,8 @@ watch(removeData, (on) => {
 const deployMenu =
     useTemplateRef<InstanceType<typeof AppDeployMenu>>('deployMenu');
 const startedJob = ref<string | null>(null);
+/** One just worked: its steps stay up a moment, all ticked. */
+const justDeployed = ref(false);
 const logJob = ref<{ id: string; title?: string } | null>(null);
 const logOpen = ref(false);
 const settingsFocus = ref<{ key: SettingsKey | null; at: number } | null>(null);
@@ -1299,6 +1341,8 @@ function deployed(jobId: string, next: AppDeploy | null): void {
 function deployFinished(job: DeployJob): void {
     const sha = shortSha(job.commit);
     if (job.state === 'succeeded') {
+        justDeployed.value = true;
+        setTimeout(() => (justDeployed.value = false), 4500);
         toast.success(
             job.kind === 'rollback'
                 ? trans(':app is rolled back.', {
@@ -1355,11 +1399,29 @@ onBeforeUnmount(() => {
     <Head :title="displayName" />
 
     <DashHeader
+        :guide="tabGuides[tab]"
         :crumbs="[
             { label: $t('Services'), href: servicesUrl },
-            { label: displayName },
+            isNew
+                ? {
+                      label: displayName,
+                      logo: service.icon ? undefined : logo,
+                      image: service.icon ?? undefined,
+                  }
+                : { label: displayName },
         ]"
     >
+        <template v-if="isNew" #meta>
+            <StatusBadge :status="status.status" :label="status.label" />
+            <Link
+                :href="machineUrl"
+                class="flex min-w-0 items-center gap-1.5 text-[13px]/5 text-fg-tertiary hover:text-fg-primary max-sm:hidden"
+                :title="$t('The machine it runs on')"
+            >
+                <BrandLogo :name="machine.provider" :size="14" />
+                <span class="truncate">{{ machine.name }}</span>
+            </Link>
+        </template>
         <template #actions>
             <DropdownMenu>
                 <DropdownMenuTrigger as-child>
@@ -1483,7 +1545,7 @@ onBeforeUnmount(() => {
                     <template v-if="removable && canManage">
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
-                            class="text-status-down focus:bg-status-down/10 focus:text-status-down"
+                            variant="destructive"
                             :disabled="!canRemove"
                             @select="removing = true"
                         >
@@ -1525,6 +1587,16 @@ onBeforeUnmount(() => {
                         @click="lifecycle('start')"
                     />
                 </template>
+            </template>
+            <DashButton
+                v-if="address?.url && running"
+                :variant="deployState ? 'secondary' : 'primary'"
+                :icon="ArrowUpRight"
+                external
+                :href="address.url"
+                :label="$t('Open')"
+            />
+            <template v-if="canManage">
                 <AppDeployMenu
                     v-if="deployState && managed"
                     ref="deployMenu"
@@ -1597,7 +1669,15 @@ onBeforeUnmount(() => {
     </DashHeader>
 
     <div class="flex min-h-full flex-col">
-        <div class="flex flex-wrap items-center gap-3 px-6 pt-5 pb-4">
+        <template v-if="isNew">
+            <h1 class="sr-only">{{ displayName }}</h1>
+            <StatusBadge
+                class="self-start px-4 pt-4 pb-3 sm:px-6 md:hidden"
+                :status="status.status"
+                :label="status.label"
+            />
+        </template>
+        <div v-else class="flex flex-wrap items-center gap-3 px-6 pt-5 pb-4">
             <BrandLogo :name="logo" :src="service.icon" :size="22" />
             <h1
                 class="min-w-0 truncate text-[20px]/7 font-medium tracking-[-0.02em] text-fg-primary"
@@ -1611,7 +1691,7 @@ onBeforeUnmount(() => {
                 v-for="chip in chips"
                 :key="chip.key"
                 :href="chip.href"
-                class="flex h-[26px] max-w-64 min-w-0 items-center gap-1.5 rounded-full border-[0.5px] border-[#dcdcdc] bg-[#f4f4f4] px-2.5 text-[12px]/4 font-medium tracking-[-0.005em] whitespace-nowrap text-fg-secondary dark:border-[#303030] dark:bg-[#202020]"
+                class="flex h-[26px] max-w-64 min-w-0 items-center gap-1.5 rounded-full border-[0.5px] border-(color:--light-dc) bg-(color:--light-f4) px-2.5 text-[12px]/4 font-medium tracking-[-0.005em] whitespace-nowrap text-fg-secondary dark:border-(color:--dark-30) dark:bg-(color:--dark-20)"
                 :class="chip.href && 'hover:text-fg-primary'"
             >
                 <BrandLogo v-if="chip.logo" :name="chip.logo" :size="12" />
@@ -1639,9 +1719,12 @@ onBeforeUnmount(() => {
         <div
             v-if="
                 deployState &&
-                (deployState.deploying || deployState.lastFailure || startedJob)
+                (deployState.deploying ||
+                    deployState.lastFailure ||
+                    startedJob ||
+                    justDeployed)
             "
-            class="flex flex-col gap-3 px-6 pt-4 empty:hidden"
+            class="flex flex-col gap-3 px-6 pt-4 empty:hidden max-sm:px-4"
         >
             <AppDeployStatus
                 :deploy="deployState"
@@ -1649,6 +1732,7 @@ onBeforeUnmount(() => {
                 :workspace-slug="workspace.slug"
                 :machine-id="machine.id!"
                 :machine-name="machine.name"
+                :app-name="String(displayName)"
                 :missing="missing"
                 :can-manage="canManage"
                 :online="online"
@@ -1689,13 +1773,25 @@ onBeforeUnmount(() => {
             </div>
         </div>
 
+        <div v-if="notBackedUp && canManage" class="px-6 pt-4 max-sm:px-4">
+            <HomeNotice
+                :href="backupsUrl"
+                tone="amber"
+                :title="
+                    $t('Nothing backs :name up', { name: String(displayName) })
+                "
+                :detail="$t('If its disk fails, its data goes with it.')"
+                :action="$t('Turn on backups')"
+            />
+        </div>
+
         <div
             v-if="!managed || needsRepair"
             class="flex flex-col gap-3 px-6 pt-4"
         >
             <div
                 v-if="!managed"
-                class="dash-card flex flex-wrap items-center gap-4 border-edge-strong! px-[18px] py-3.5"
+                class="dash-card dash-card-strong flex flex-wrap items-center gap-4 px-[18px] py-3.5"
             >
                 <div class="flex min-w-0 grow flex-col gap-0.5">
                     <p class="text-[13px]/5 font-medium text-fg-primary">
@@ -1713,10 +1809,14 @@ onBeforeUnmount(() => {
                         }}
                     </p>
                 </div>
+                <GuideButton
+                    to="/guides/services#found-vs-managed"
+                    :label="$t('What does Adopt do?')"
+                />
             </div>
             <div
                 v-if="needsRepair"
-                class="dash-card flex flex-wrap items-center gap-4 border-edge-strong! px-[18px] py-3.5"
+                class="dash-card dash-card-strong flex flex-wrap items-center gap-4 px-[18px] py-3.5"
             >
                 <div class="flex min-w-0 grow flex-col gap-0.5">
                     <p class="text-[13px]/5 font-medium text-fg-primary">
@@ -1756,8 +1856,15 @@ onBeforeUnmount(() => {
             </div>
         </div>
 
-        <div v-if="tab === 'overview'" class="flex grow flex-col xl:flex-row">
-            <div class="flex min-w-0 flex-1 flex-col gap-3 px-6 py-4">
+        <div
+            v-if="tab === 'overview'"
+            class="flex grow flex-col"
+            :class="{ 'xl:flex-row': !isNew }"
+        >
+            <div
+                class="flex min-w-0 flex-col gap-3 px-6"
+                :class="isNew ? 'pt-4 pb-3 max-sm:px-4' : 'flex-1 py-4'"
+            >
                 <ServiceUsage
                     :stats="stats"
                     :usage="usage"
@@ -1773,6 +1880,8 @@ onBeforeUnmount(() => {
                     :website-monitor-settings="websiteMonitorSettings"
                     :service-name="displayName"
                     :app="app ?? composeDomain"
+                    :address="address"
+                    :machine-name="machine.name"
                     :sites="siteTraffic?.sites"
                     :serves="siteTraffic?.role === 'server'"
                     :ports="service.ports"
@@ -1787,6 +1896,8 @@ onBeforeUnmount(() => {
                 />
                 <ServiceDeploys
                     :app="app"
+                    :history="address?.stack ? deployHistory : undefined"
+                    :stack="address?.stack ?? false"
                     :workspace-slug="workspace.slug"
                     :machine-id="machine.id!"
                     :can-manage="canManage"
@@ -1836,6 +1947,8 @@ onBeforeUnmount(() => {
                 :limits="app?.limits ?? null"
                 :mem-limit="memLimit"
                 :machine-name="machine.name"
+                :machine-url="machineUrl"
+                :machine-provider="machine.provider"
                 :links="links"
                 :can-manage="canManage"
                 @limits="limitsOpen = true"
@@ -1958,23 +2071,31 @@ onBeforeUnmount(() => {
         />
 
         <div v-else-if="tab === 'files'" class="px-6 py-4">
-            <FileBrowser
-                :machine-id="machine.id ?? 0"
-                :places="files.places"
-                :max-write="files.maxWrite"
-                :max-read="files.maxRead"
-                :console-lock="consoleLock"
-                :available="canManage && commandsEnabled && online"
-                :empty-hint="
-                    managed
-                        ? $t(
-                              'ServerOS didn’t find a folder for this service when it adopted it, so there’s nowhere it may look.',
-                          )
-                        : $t(
-                              'ServerOS can open the files of services it deployed or adopted. Adopt this service to browse its files here.',
-                          )
-                "
-            />
+            <BoxSection
+                icon="folder-fill"
+                :title="$t('Files')"
+                panel-class="p-3"
+                classic-class=""
+                classic-head="hidden"
+            >
+                <FileBrowser
+                    :machine-id="machine.id ?? 0"
+                    :places="files.places"
+                    :max-write="files.maxWrite"
+                    :max-read="files.maxRead"
+                    :console-lock="consoleLock"
+                    :available="canManage && commandsEnabled && online"
+                    :empty-hint="
+                        managed
+                            ? $t(
+                                  'ServerOS didn’t find a folder for this service when it adopted it, so there’s nowhere it may look.',
+                              )
+                            : $t(
+                                  'ServerOS can open the files of services it deployed or adopted. Adopt this service to browse its files here.',
+                              )
+                    "
+                />
+            </BoxSection>
         </div>
 
         <div v-else-if="tab === 'database' && database" class="px-6 py-4">
@@ -2078,19 +2199,23 @@ onBeforeUnmount(() => {
         @ran="router.reload({ only: ['jobs'], onFinish: poll })"
     />
 
-    <Dialog v-if="app" v-model:open="moving">
+    <Dialog v-if="movable" v-model:open="moving">
         <DialogContent
             class="workspace-panel ds-modal font-ui text-foreground sm:max-w-md"
         >
             <DialogHeader>
                 <DialogTitle>{{
-                    app.domains.length ? $t('Domains') : $t('Add a domain')
+                    movable.domains.length
+                        ? $t('Domains')
+                        : $t('Give it an address')
                 }}</DialogTitle>
                 <DialogDescription>
                     {{
-                        $t(
-                            'The new version starts beside the current one, and traffic moves once it’s healthy.',
-                        )
+                        address?.stack
+                            ? $t('It’s deployed again to use it.')
+                            : $t(
+                                  'The new version starts beside the current one, and traffic moves once it’s healthy.',
+                              )
                     }}
                     {{
                         $t(
@@ -2099,7 +2224,7 @@ onBeforeUnmount(() => {
                     }}
                     <template v-if="movingAway">{{
                         $t(':domains stops working after that.', {
-                            domains: app.domains[0],
+                            domains: movable.domains[0],
                         })
                     }}</template>
                 </DialogDescription>
@@ -2117,13 +2242,25 @@ onBeforeUnmount(() => {
                         spellcheck="false"
                         class="font-ui-mono"
                     />
+                    <p v-if="usesFree" class="text-xs text-fg-muted">
+                        {{
+                            $t(
+                                'A free address that already points at this machine. Swap in your own domain any time.',
+                            )
+                        }}
+                        <template v-if="address?.stack">{{
+                            $t(
+                                'Anyone with the address can open it, so set up its login as soon as it’s live.',
+                            )
+                        }}</template>
+                    </p>
                     <CloudflareDnsNote
-                        v-if="moveDns?.cloudflare"
+                        v-else-if="moveDns?.cloudflare"
                         :cloudflare="moveDns.cloudflare"
                         :wildcard-cloudflare="moveDns.wildcard?.cloudflare"
                         :workspace-slug="workspace.slug"
                         :machine-id="machine.id!"
-                        :service="app.service"
+                        :service="movable.service"
                         :domain="bareDomain(newDomain)"
                         :wildcard="moveWildcard"
                         @pointed="(check) => (moveDns = check as DomainCheck)"
@@ -2246,14 +2383,14 @@ onBeforeUnmount(() => {
                     </p>
                 </div>
                 <label
-                    v-if="app.mentions.length && movingAway"
+                    v-if="mentions.length && movingAway"
                     class="flex cursor-pointer items-start gap-2.5 text-[13px]/5 text-fg-secondary select-none"
                 >
                     <TickBox v-model="moveSettings" class="mt-0.5" />
                     <span
                         >{{ $t('Also update') }}
                         <span class="font-ui-mono text-fg-primary">{{
-                            app.mentions.join(', ')
+                            mentions.join(', ')
                         }}</span>
                         {{ $t('to the new domain.') }}</span
                     >
@@ -2265,8 +2402,8 @@ onBeforeUnmount(() => {
                     </AppButton>
                     <SubmitButton
                         :label="
-                            !app.domains.length
-                                ? $t('Add domain')
+                            !movable.domains.length
+                                ? $t('Give it this address')
                                 : movingAway
                                   ? $t('Change domain')
                                   : $t('Save')
@@ -2297,8 +2434,7 @@ onBeforeUnmount(() => {
                     }}
                     <span class="font-ui-mono text-fg-primary">{{
                         service.app ?? service.name
-                    }}</span
-                    >.
+                    }}</span>.
                 </DialogDescription>
             </DialogHeader>
             <form

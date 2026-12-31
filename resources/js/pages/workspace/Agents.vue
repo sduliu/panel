@@ -18,7 +18,6 @@ import {
 } from '@/components/ui/dialog';
 import AiProviders from '@/components/workspace/settings/AiProviders.vue';
 import type { AiProvider } from '@/components/workspace/settings/AiProviders.vue';
-import { docsUrl } from '@/lib/docs';
 import { onWorkspace } from '@/lib/workspaceRoute';
 import agentsRoutes from '@/routes/workspace/agents';
 import machinesRoutes from '@/routes/workspace/machines';
@@ -44,14 +43,12 @@ const props = defineProps<{
 
 const page = usePage<{
     workspaceAccess: WorkspaceAccess | null;
-    docsUrl: string;
     aiKeys?: {
         providers: AiProvider[];
         agentUses: string;
         canManage: boolean;
     };
 }>();
-const docsBase = computed(() => page.props.docsUrl);
 const keysOpen = ref(false);
 const canManage = computed(
     () =>
@@ -186,13 +183,6 @@ onBeforeUnmount(() => clearInterval(poll));
     <DashHeader :crumbs="[{ label: $t('Agents') }]">
         <template #actions>
             <DashButton
-                icon="docs-fill"
-                :label="$t('What agents can do')"
-                :href="docsUrl(docsBase, '/guides/agents')"
-                external
-                class="max-sm:hidden!"
-            />
-            <DashButton
                 v-if="page.props.aiKeys"
                 icon="key-fill"
                 :label="$t('AI keys')"
@@ -222,7 +212,7 @@ onBeforeUnmount(() => clearInterval(poll));
             </p>
             <div
                 v-if="blocker"
-                class="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[10px] border-[0.5px] border-edge-card bg-surface-card px-3.5 py-2.5"
+                class="dash-box flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[10px] border-[0.5px] border-edge-card bg-surface-card px-3.5 py-2.5"
                 role="status"
             >
                 <FilledIcon
@@ -301,7 +291,7 @@ onBeforeUnmount(() => clearInterval(poll));
 
             <ul
                 v-if="rows.length"
-                class="flex flex-col overflow-hidden rounded-[12px] border-[0.5px] border-edge-card bg-surface-card"
+                class="dash-box flex flex-col overflow-hidden rounded-[12px] border-[0.5px] border-edge-card bg-surface-card"
             >
                 <li
                     v-for="task in rows"

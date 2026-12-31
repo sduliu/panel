@@ -16,6 +16,8 @@ use App\Models\Workspace;
 use App\Support\Audit\AuditContext;
 use App\Support\Audit\Audited;
 use App\Support\Audit\NotAudited;
+use App\Support\AvatarIcons;
+use App\Support\ClassicDashboard;
 use App\Support\Edition;
 use App\Support\Extensions\Extensions;
 use App\Support\GitHub\GitHubApp;
@@ -25,6 +27,8 @@ use App\Support\Mail\MarketingEmails;
 use App\Support\Mobile\MobileLayout;
 use App\Support\Monitors\AlertKinds;
 use App\Support\Projects\ProjectIcons;
+use App\Support\Push\Apns;
+use App\Support\Push\PushDevices;
 use App\Support\Push\TestPushes;
 use App\Support\Updates\PanelBackups;
 use App\Support\Updates\PanelUpdates;
@@ -47,8 +51,11 @@ class WorkspaceSettingsController extends Controller
 
         return Inertia::render('workspace/settings/General', [
             'workspace' => $workspace->toPageProps(),
+            'logoIcons' => AvatarIcons::NAMES,
+            'logoIcon' => AvatarIcons::picked($workspace->logo_path),
             'canManageSettings' => $request->user()->can('manageSettings', $workspace),
             'canDelete' => $request->user()->can('delete', $workspace),
+            'rentedServers' => app(Extensions::class)->rentedServers($workspace),
             'canManageAlerts' => $canAlerts,
             'alerts' => AlertKinds::props($workspace, $canAlerts),
             'registries' => $canAlerts ? WorkspaceRegistryController::props($workspace) : null,
@@ -173,13 +180,16 @@ class WorkspaceSettingsController extends Controller
         Gate::authorize('manageSettings', $workspace);
 
         $request->validate([
-            'logo' => ['required', 'image', 'mimes:png,jpg,jpeg,webp,gif', 'max:5120', 'dimensions:max_width=8000,max_height=8000'],
+            'icon' => ['nullable', 'string', Rule::in(AvatarIcons::NAMES)],
+            'logo' => ['required_without:icon', 'image', 'mimes:png,jpg,jpeg,webp,gif', 'max:5120', 'dimensions:max_width=8000,max_height=8000'],
         ]);
 
         $previous = $workspace->logo_path;
 
         $workspace->forceFill([
-            'logo_path' => $request->file('logo')->store('workspace-logos', 'public'),
+            'logo_path' => $request->filled('icon')
+                ? AvatarIcons::store($request->string('icon')->value(), 'workspace-logos')
+                : $request->file('logo')->store('workspace-logos', 'public'),
         ])->save();
 
         if ($previous !== null) {
@@ -213,24 +223,34 @@ class WorkspaceSettingsController extends Controller
     {
         return Inertia::render('workspace/settings/Appearance', [
             'workspace' => $workspace->toPageProps(),
+            'classicAvailable' => ClassicDashboard::available(),
             ...app(Extensions::class)->pagePropsFor('workspace/settings/Appearance', $request, $workspace),
         ]);
     }
 
     public function profile(Request $request, Workspace $workspace): Response
     {
-        $membership = $workspace->members()->withPivot(['role', 'alert_emails', 'weekly_summary'])->whereKey($request->user()->id)->first()?->pivot;
+        $membership = $workspace->members()->withPivot(['role', 'alert_emails', 'alert_phone', 'weekly_summary'])->whereKey($request->user()->id)->first()?->pivot;
+        $phone = MobileLayout::enabled($request->user());
 
         return Inertia::render('workspace/settings/Profile', [
             'workspace' => $workspace->toPageProps(),
+            'avatarIcons' => AvatarIcons::NAMES,
+            'avatarIcon' => AvatarIcons::picked($request->user()->avatar_path),
+            'hasOwnAvatar' => $request->user()->avatar_path !== null,
             'notifications' => [
                 'alertEmails' => $membership->alert_emails ?? 'all',
                 'weeklySummary' => (bool) ($membership->weekly_summary ?? true),
                 'getsAlerts' => in_array($membership->role ?? null, ['owner', 'admin'], true),
             ],
             'chatAccounts' => ChatAccountController::props($workspace, $request->user()),
-            // Sample alerts to try on a phone, in the ServerOS app with the phone layout on.
-            'pushTests' => MobileLayout::enabled($request->user()) ? TestPushes::for($workspace) : null,
+            // Alerts on the phone, in the ServerOS app with the phone layout on: real ones once the
+            // panel can send them, sample ones to try until then.
+            'phoneAlerts' => $phone && Apns::ready() ? [
+                'on' => PushDevices::current($request) !== null,
+                'choice' => $membership->alert_phone ?? 'all',
+            ] : null,
+            'pushTests' => $phone && ! Apns::ready() ? TestPushes::for($workspace) : null,
             'mustVerifyEmail' => $request->user() instanceof MustVerifyEmail,
             'status' => $request->session()->get('status'),
             'marketingEmails' => MarketingEmails::offered() ? $request->user()->marketing_emails_at !== null : null,
@@ -241,8 +261,10 @@ class WorkspaceSettingsController extends Controller
                     ->whereDoesntHave('members', fn ($q) => $q->whereKeyNot($request->user()->id))
                     ->orderBy('name')->pluck('name')->all(),
                 'blocking' => ProfileDeleteRequest::sharedWorkspaces($request->user()),
+                'rented' => ProfileDeleteRequest::rentedServers($request->user()),
                 'support' => (string) config('mail.support.address'),
             ],
+            ...app(Extensions::class)->pagePropsFor('workspace/settings/Profile', $request, $workspace),
         ]);
     }
 
@@ -252,11 +274,13 @@ class WorkspaceSettingsController extends Controller
         $data = $request->validate([
             'alert_emails' => ['required', Rule::in(['all', 'problems', 'none'])],
             'weekly_summary' => ['required', 'boolean'],
+            'alert_phone' => ['sometimes', 'required', Rule::in(['all', 'problems', 'none'])],
         ]);
 
         $workspace->members()->updateExistingPivot($request->user()->id, [
             'alert_emails' => $data['alert_emails'],
             'weekly_summary' => $data['weekly_summary'],
+            ...(isset($data['alert_phone']) ? ['alert_phone' => $data['alert_phone']] : []),
         ]);
 
         return back();

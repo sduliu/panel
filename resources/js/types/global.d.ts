@@ -28,6 +28,7 @@ declare module '@inertiajs/core' {
                 terms: string | null;
                 privacy: string | null;
                 source: string | null;
+                roadmap: string | null;
             };
             docsUrl: string;
             feedbackUrl: string | null;
@@ -42,16 +43,24 @@ declare module '@inertiajs/core' {
                 tone?: 'calm' | 'brand';
                 /** Open the link in a new tab. */
                 newTab?: boolean;
+                /** Our robot looks out of the banner, on the new dashboard. */
+                robot?: boolean;
+                /** A second, quieter link, opened in a new tab. */
+                more?: { label: string; href: string } | null;
                 /** Hideable for `days`, remembered in this browser under `key`. */
                 dismiss?: { key: string; days: number } | null;
             } | null;
             upgrade?: { href: string; label: string } | null;
             auth: Auth;
             workspaces: WorkspaceSummary[];
+            /** Your own account settings, on pages outside a workspace. */
+            accountSettingsUrl?: string | null;
             workspaceAccess: WorkspaceAccess | null;
             workspaceBase?: string | null;
             sidebarOpen: boolean;
-            /** The new dashboard's phone layout (SERVEROS_MOBILE). */
+            /** Open in the ServerOS app on a phone, not in a browser. */
+            nativeApp?: boolean;
+            /** The new dashboard's phone layout: in the app, and where SERVEROS_MOBILE is on. */
             mobileLayout?: boolean;
             [key: string]: unknown;
         };

@@ -9,9 +9,11 @@ import DashHeader from '@/components/dash/DashHeader.vue';
 import DashTab from '@/components/dash/DashTab.vue';
 import DashTabs from '@/components/dash/DashTabs.vue';
 import EmptyArt from '@/components/dash/EmptyArt.vue';
+import EmptyNote from '@/components/dash/EmptyNote.vue';
 import FilterPills from '@/components/dash/FilterPills.vue';
 import SearchWell from '@/components/dash/SearchWell.vue';
 import ToolbarButton from '@/components/dash/ToolbarButton.vue';
+import GuideButton from '@/components/docs/GuideButton.vue';
 import UpdatesDialog from '@/components/machines/UpdatesDialog.vue';
 import {
     DropdownMenu,
@@ -27,19 +29,29 @@ import PackagesTable from '@/components/updates/PackagesTable.vue';
 import RolloutDetailDialog from '@/components/updates/RolloutDetailDialog.vue';
 import RolloutDialog from '@/components/updates/RolloutDialog.vue';
 import RolloutsTable from '@/components/updates/RolloutsTable.vue';
+import SecurityPanel from '@/components/updates/SecurityPanel.vue';
 import UpdatesCards from '@/components/updates/UpdatesCards.vue';
-import { sendJson, shortAgo } from '@/components/updates/updates';
+import UpdatesMachineList from '@/components/updates/UpdatesMachineList.vue';
+import UpdatesPackageList from '@/components/updates/UpdatesPackageList.vue';
+import {
+    machineOnline,
+    sendJson,
+    shortAgo,
+} from '@/components/updates/updates';
 import type {
     Rollout,
     RolloutDetail,
+    SecurityFocus,
     SecuritySummary,
     TagChoice,
     UpdatesMachine,
     UpdatesPackage,
     UpdatesSummary,
 } from '@/components/updates/updates';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import { useWhenVisible } from '@/composables/useWhenVisible';
 import { errorMessage, jobReason } from '@/lib/errors';
+import type { Guide } from '@/lib/guides';
 import { toast } from '@/lib/toast';
 import { onWorkspace, workspacePath } from '@/lib/workspaceRoute';
 import machinesRoutes from '@/routes/workspace/machines';
@@ -62,6 +74,7 @@ const props = defineProps<{
     containers: ContainerRow[];
     commandsEnabled: boolean;
     view: View | null;
+    focus: SecurityFocus | null;
 }>();
 
 const page = usePage<{ workspaceAccess: WorkspaceAccess | null }>();
@@ -72,25 +85,33 @@ const canManage = computed(
         props.commandsEnabled,
 );
 
-const view = ref<View>(props.view ?? 'packages');
+// The new dashboard starts from the machines, as that's where updates install.
+const { isNew } = useDashboardDesign();
+const view = ref<View>(props.view ?? (isNew.value ? 'machines' : 'packages'));
 const search = ref('');
 const filter = ref<Filter>('all');
 const machineId = ref<number | null>(null);
 const selected = ref<string[]>([]);
 
+function clearFilters(): void {
+    filter.value = 'all';
+    search.value = '';
+    machineId.value = null;
+}
+
 const byId = computed(
     () => new Map(props.machines.map((machine) => [machine.id, machine])),
 );
 
-const tabs = computed(() => [
+const allTabs = computed(() => [
     {
         value: 'packages' as const,
-        label: trans('By package'),
+        label: isNew.value ? trans('Packages') : trans('By package'),
         icon: 'package-fill' as const,
     },
     {
         value: 'machines' as const,
-        label: trans('By machine'),
+        label: isNew.value ? trans('Machines') : trans('By machine'),
         icon: 'machines-fill' as const,
     },
     {
@@ -104,6 +125,12 @@ const tabs = computed(() => [
         icon: 'update-fill' as const,
     },
 ]);
+
+const tabs = computed(() => {
+    const [packages, machines, ...rest] = allTabs.value;
+
+    return isNew.value ? [machines, packages, ...rest] : allTabs.value;
+});
 
 const packageTests: Record<Filter, (p: UpdatesPackage) => boolean> = {
     all: () => true,
@@ -151,7 +178,39 @@ const pills = computed(() => {
             count: count('restart'),
         },
         { value: 'held' as const, label: trans('Held'), count: count('held') },
-    ];
+    ].filter(
+        (pill) =>
+            !isNew.value ||
+            pill.value === 'all' ||
+            pill.value === filter.value ||
+            pill.count > 0,
+    );
+});
+
+const viewGuides: Partial<Record<typeof view.value, Guide>> = {
+    containers: '/guides/os-updates#containers',
+    rollouts: '/guides/os-updates#rolling-out-updates',
+};
+const filterGuide = computed<{ to: Guide; label: string } | null>(() => {
+    if (filter.value === 'held') {
+        return {
+            to: '/guides/os-updates#holding-packages',
+            label: trans('What does held mean?'),
+        };
+    }
+    if (filter.value === 'restart') {
+        return {
+            to: '/guides/os-updates#which-services-an-update-restarts',
+            label: trans('What gets restarted?'),
+        };
+    }
+
+    return filter.value === 'security'
+        ? {
+              to: '/guides/os-watch',
+              label: trans('How are these found?'),
+          }
+        : null;
 });
 
 const visiblePackages = computed(() => {
@@ -291,6 +350,19 @@ function startRollout(): void {
     rolloutOpenDialog.value = true;
 }
 
+const installLabel = computed(() => {
+    const count = new Set(rollingOut.value.flatMap((p) => p.machineIds)).size;
+
+    return count === 1
+        ? trans('Install on 1 machine')
+        : trans('Install on :count machines', { count: String(count) });
+});
+
+function installSecurity(): void {
+    rolloutPackages.value = securityPackages.value;
+    rolloutOpenDialog.value = true;
+}
+
 const holding = ref(false);
 async function hold(on: boolean): Promise<void> {
     const packages = selectedPackages.value;
@@ -394,12 +466,43 @@ function rolloutCreated(rollout: Rollout): void {
     openRollout(rollout.id);
 }
 
+// Arriving from a "Needs attention" link opens on the problem it named, over the packages that fix it.
+const focusOpen = ref(props.focus !== null);
+const focusPackages = computed(() =>
+    props.packages.filter(
+        (p) => p.machineIds.length && props.focus?.packages.includes(p.name),
+    ),
+);
+function installFocus(): void {
+    rolloutPackages.value = focusPackages.value;
+    focusOpen.value = false;
+    rolloutOpenDialog.value = true;
+}
+function allSecurity(): void {
+    focusOpen.value = false;
+    view.value = 'packages';
+    filter.value = 'security';
+}
+
+const offlineWaiting = computed(
+    () =>
+        props.machines.filter((m) => m.updates > 0 && !machineOnline(m)).length,
+);
+
 const checkedLine = computed(() => {
     if (props.checking.length) {
         return props.checking.length === 1
             ? trans('Checking 1 machine…')
             : trans('Checking :count machines…', {
                   count: String(props.checking.length),
+              });
+    }
+
+    if (isNew.value && offlineWaiting.value) {
+        return offlineWaiting.value === 1
+            ? trans('1 machine with updates is offline.')
+            : trans(':count machines with updates are offline.', {
+                  count: String(offlineWaiting.value),
               });
     }
 
@@ -411,13 +514,44 @@ const checkedLine = computed(() => {
 const machinesHref = computed(
     () => onWorkspace(machinesRoutes.index(props.workspace.slug)).url,
 );
+
+// Gauges at zero say less than the one line under them does.
+const nothingWaiting = computed(
+    () =>
+        props.summary.updates === 0 &&
+        props.security.cves === 0 &&
+        props.rollout === null &&
+        props.checking.length === 0,
+);
 </script>
 
 <template>
     <Head :title="$t('Updates')" />
 
-    <DashHeader :crumbs="[{ label: $t('Updates') }]">
-        <template v-if="machines.length && canManage" #actions>
+    <DashHeader :crumbs="[{ label: $t('Updates') }]" :guide="viewGuides[view]">
+        <template
+            v-if="
+                isNew &&
+                machines.length &&
+                canManage &&
+                (view === 'machines' || view === 'packages')
+            "
+            #actions
+        >
+            <DashButton
+                icon="update-fill"
+                :label="$t('Check now')"
+                :loading="checkingAll"
+                @click="checkAll"
+            />
+            <DashButton
+                v-if="securityPackages.length"
+                variant="primary"
+                :label="$t('Install security updates')"
+                @click="installSecurity"
+            />
+        </template>
+        <template v-else-if="!isNew && machines.length && canManage" #actions>
             <DashButton
                 v-if="view !== 'containers'"
                 icon="update-fill"
@@ -474,8 +608,10 @@ const machinesHref = computed(
         </DashTabs>
 
         <UpdatesCards
+            v-if="!nothingWaiting && !(isNew && view === 'containers')"
             :summary="summary"
             :security="security"
+            :machines="machines"
             :rollout="rollout"
             :checking="checking.length"
             @open-rollout="openRollout"
@@ -488,7 +624,10 @@ const machinesHref = computed(
         />
 
         <template v-else-if="view === 'rollouts'">
-            <div class="flex h-14 items-center gap-2 px-5">
+            <div
+                v-if="!isNew || rollouts.length"
+                class="flex h-14 items-center gap-2 px-5"
+            >
                 <p class="text-[13px]/5 text-fg-tertiary">
                     {{
                         $t(
@@ -496,6 +635,11 @@ const machinesHref = computed(
                         )
                     }}
                 </p>
+                <GuideButton
+                    to="/guides/os-updates#rolling-out-updates"
+                    :label="$t('What’s a rollout?')"
+                    folds
+                />
             </div>
             <RolloutsTable
                 v-if="rollouts.length"
@@ -503,18 +647,27 @@ const machinesHref = computed(
                 :rollouts="rollouts"
                 @open="openRollout"
             />
-            <p
+            <EmptyNote
                 v-else
-                class="border-t-[0.5px] border-edge px-5 py-10 text-center text-[13px]/5 text-fg-muted"
-            >
-                {{
-                    canManage
+                :title="
+                    canManage && isNew
                         ? $t(
-                              'No rollouts yet. Pick packages under By package, then Roll out.',
+                              'No rollouts yet. When you install updates on several machines, you can follow them here.',
                           )
-                        : $t('No rollouts yet.')
-                }}
-            </p>
+                        : canManage
+                          ? $t(
+                                'No rollouts yet. Pick packages under By package, then Roll out.',
+                            )
+                          : $t('No rollouts yet.')
+                "
+            >
+                <GuideButton
+                    v-if="isNew"
+                    to="/guides/os-updates#rolling-out-updates"
+                    :label="$t('What’s a rollout?')"
+                    size="md"
+                />
+            </EmptyNote>
         </template>
 
         <template v-else>
@@ -532,11 +685,17 @@ const machinesHref = computed(
                     class="max-sm:w-full!"
                 />
                 <FilterPills
+                    v-if="pills.length > 1"
                     v-model="filter"
                     :label="$t('Show')"
                     :options="pills"
                 />
-                <DropdownMenu v-if="view === 'packages'">
+                <GuideButton v-if="filterGuide" v-bind="filterGuide" />
+                <DropdownMenu
+                    v-if="
+                        view === 'packages' && (!isNew || machines.length > 1)
+                    "
+                >
                     <DropdownMenuTrigger as-child>
                         <ToolbarButton
                             icon="sliders"
@@ -575,7 +734,12 @@ const machinesHref = computed(
                 </DropdownMenu>
                 <div class="flex-1 max-lg:hidden" />
                 <div
-                    v-if="canManage && view === 'packages' && selected.length"
+                    v-if="
+                        !isNew &&
+                        canManage &&
+                        view === 'packages' &&
+                        selected.length
+                    "
                     class="flex items-center gap-2"
                 >
                     <span
@@ -601,7 +765,12 @@ const machinesHref = computed(
                     <DashButton :label="$t('Clear')" @click="selected = []" />
                 </div>
                 <span
-                    v-if="canManage && view === 'packages' && selected.length"
+                    v-if="
+                        !isNew &&
+                        canManage &&
+                        view === 'packages' &&
+                        selected.length
+                    "
                     class="h-[18px] w-[0.5px] shrink-0 bg-edge-control max-lg:hidden"
                     aria-hidden="true"
                 />
@@ -618,19 +787,24 @@ const machinesHref = computed(
             </div>
 
             <template v-if="view === 'packages'">
+                <UpdatesPackageList
+                    v-if="isNew && visiblePackages.length"
+                    v-model:selected="selected"
+                    :packages="visiblePackages"
+                    :machines="machines"
+                    :can-manage="canManage"
+                />
                 <PackagesTable
-                    v-if="visiblePackages.length"
+                    v-else-if="visiblePackages.length"
                     v-model:selected="selected"
                     class="border-t-[0.5px] border-edge"
                     :packages="visiblePackages"
                     :machines="machines"
                     :can-manage="canManage"
                 />
-                <p
+                <EmptyNote
                     v-else
-                    class="border-t-[0.5px] border-edge px-5 py-10 text-center text-[13px]/5 text-fg-muted"
-                >
-                    {{
+                    :title="
                         !packages.length
                             ? summary.checkedAt
                                 ? $t(
@@ -640,8 +814,10 @@ const machinesHref = computed(
                                       'No machine has been checked yet. Checks run on their own about once a day, or check all now.',
                                   )
                             : $t('No packages match.')
-                    }}
-                </p>
+                    "
+                    :clearable="packages.length > 0"
+                    @clear="clearFilters"
+                />
                 <p
                     v-if="machines.some((m) => !m.complete && m.updates)"
                     class="px-5 py-4 text-[12px]/4 text-fg-muted"
@@ -655,23 +831,82 @@ const machinesHref = computed(
             </template>
 
             <template v-else>
+                <UpdatesMachineList
+                    v-if="isNew && visibleMachines.length"
+                    :machines="visibleMachines"
+                    :checking="checking"
+                    :can-manage="canManage"
+                    @open="openMachine"
+                />
                 <MachinesTable
-                    v-if="visibleMachines.length"
+                    v-else-if="visibleMachines.length"
                     class="border-t-[0.5px] border-edge"
                     :machines="visibleMachines"
                     :checking="checking"
                     @open="openMachine"
                 />
-                <p
+                <EmptyNote
                     v-else
-                    class="border-t-[0.5px] border-edge px-5 py-10 text-center text-[13px]/5 text-fg-muted"
-                >
-                    {{ $t('No machines match.') }}
-                </p>
+                    :title="$t('No machines match.')"
+                    clearable
+                    @clear="clearFilters"
+                />
             </template>
+
+            <div
+                v-if="
+                    isNew && canManage && view === 'packages' && selected.length
+                "
+                class="sticky bottom-4 z-10 mx-5 mt-auto mb-4 flex flex-wrap items-center gap-2 self-center rounded-[12px] border-[0.5px] border-edge-control bg-surface-raised py-2 pr-2 pl-4 shadow-[0_8px_24px_rgb(0_0_0/0.35)]"
+                role="region"
+                :aria-label="$t('Selected packages')"
+            >
+                <span
+                    class="mr-3 text-[13px]/5 font-medium whitespace-nowrap text-fg-primary tabular-nums"
+                    >{{
+                        $t(':count selected', {
+                            count: String(selected.length),
+                        })
+                    }}</span
+                >
+                <DashButton :label="$t('Clear')" @click="selected = []" />
+                <DashButton
+                    v-if="rollingOut.length"
+                    :label="$t('Hold back')"
+                    :title="
+                        $t(
+                            'Keeps these packages at the version they have until you stop holding them.',
+                        )
+                    "
+                    :disabled="holding"
+                    @click="hold(true)"
+                />
+                <DashButton
+                    v-if="selectedPackages.some((p) => p.heldOn.length)"
+                    :label="$t('Stop holding')"
+                    :disabled="holding"
+                    @click="hold(false)"
+                />
+                <DashButton
+                    v-if="rollingOut.length"
+                    variant="primary"
+                    :label="installLabel"
+                    @click="startRollout"
+                />
+            </div>
         </template>
     </div>
 
+    <SecurityPanel
+        v-if="focus"
+        v-model:open="focusOpen"
+        :focus="focus"
+        :machines="machines"
+        :can-manage="canManage"
+        :installable="focusPackages.length > 0"
+        @install="installFocus"
+        @all="allSecurity"
+    />
     <RolloutDialog
         v-model:open="rolloutOpenDialog"
         :packages="rolloutPackages"
@@ -690,5 +925,6 @@ const machinesHref = computed(
         v-model:open="machineDialogOpen"
         :machine-id="machineDialog.id"
         :machine-name="machineDialog.name"
+        :online="machineOnline(machineDialog)"
     />
 </template>

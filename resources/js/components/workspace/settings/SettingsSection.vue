@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import type { Component } from 'vue';
-import { computed, provide } from 'vue';
+import { computed, inject, provide } from 'vue';
 import BrandLogo from '@/components/dash/BrandLogo.vue';
 import DashTray from '@/components/dash/DashTray.vue';
 import type { FilledIconName } from '@/components/icons/filledIcons';
-import { SETTINGS_SECTIONS } from '@/components/workspace/settings/sections';
+import {
+    SETTINGS_PAGE,
+    SETTINGS_SECTIONS,
+} from '@/components/workspace/settings/sections';
 import { trayIcon } from '@/components/workspace/settings/trayIcons';
+import type { Guide } from '@/lib/guides';
 
 defineOptions({ inheritAttrs: false });
 
@@ -16,6 +20,8 @@ const {
     logo = undefined,
     danger = false,
     padded = true,
+    guide = undefined,
+    guideLabel = undefined,
 } = defineProps<{
     title?: string;
     description?: string;
@@ -24,6 +30,9 @@ const {
     danger?: boolean;
     padded?: boolean;
     wide?: boolean;
+    /** The guide that explains this section, and what its button asks. */
+    guide?: Guide;
+    guideLabel?: string;
 }>();
 
 defineSlots<{
@@ -35,6 +44,10 @@ defineSlots<{
 
 provide(SETTINGS_SECTIONS, false);
 
+// A section named after its page would say the same thing twice, one line apart.
+const pageTitle = inject(SETTINGS_PAGE, null);
+const repeats = computed(() => !!title && title === pageTitle?.value);
+
 const resolved = computed(() => trayIcon(icon));
 const filled = computed(() =>
     typeof resolved.value === 'string' ? resolved.value : undefined,
@@ -42,8 +55,13 @@ const filled = computed(() =>
 const component = computed(() =>
     typeof resolved.value === 'string' ? undefined : resolved.value,
 );
-// A long description wraps badly beside the title, so it gets a line of its own under it.
-const stacked = computed(() => (description?.length ?? 0) > 80);
+// A long description wraps badly beside the title, so it gets a line of its own under it. One with
+// a guide does too: the button then has room for its question on a phone.
+const stacked = computed(
+    () =>
+        (description?.length ?? 0) > 80 ||
+        (guide !== undefined && description !== undefined),
+);
 
 const panelClass = computed(
     () =>
@@ -59,10 +77,13 @@ const panelClass = computed(
         <DashTray
             v-bind="$attrs"
             class="scroll-mt-6"
+            :class="{ 'settings-lead': repeats }"
             :title="title ?? ''"
             :icon="filled"
             :panel-class="panelClass"
             :stacked="stacked"
+            :guide="guide"
+            :guide-label="guideLabel"
         >
             <template v-if="logo || component" #icon>
                 <BrandLogo v-if="logo" :name="logo" :size="15" />
@@ -92,7 +113,7 @@ const panelClass = computed(
 
             <p
                 v-if="description && !stacked"
-                class="px-[18px] pt-1 text-[12.5px]/[18px] tracking-[-0.005em] text-pretty text-fg-tertiary sm:hidden"
+                class="settings-note px-[18px] pt-1 text-[12.5px]/[18px] tracking-[-0.005em] text-pretty text-fg-tertiary sm:hidden"
             >
                 {{ description }}
             </p>

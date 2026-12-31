@@ -8,11 +8,14 @@ import DashHeader from '@/components/dash/DashHeader.vue';
 import DashTable from '@/components/dash/DashTable.vue';
 import DashTd from '@/components/dash/DashTd.vue';
 import DashTh from '@/components/dash/DashTh.vue';
+import EmptyArt from '@/components/dash/EmptyArt.vue';
+import EmptyNote from '@/components/dash/EmptyNote.vue';
 import DashTr from '@/components/dash/DashTr.vue';
 import FilterPills from '@/components/dash/FilterPills.vue';
 import SearchWell from '@/components/dash/SearchWell.vue';
 import StatusBadge from '@/components/dash/StatusBadge.vue';
 import type { DashStatus } from '@/components/dash/StatusBadge.vue';
+import GuideButton from '@/components/docs/GuideButton.vue';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
 import type { FilledIconName } from '@/components/icons/filledIcons';
 import {
@@ -171,6 +174,11 @@ const pills = computed(() => [
         .filter((pill) => pill.count > 0),
 ]);
 
+function clearFilters(): void {
+    filter.value = 'all';
+    search.value = '';
+}
+
 const shown = computed(() => {
     const needle = search.value.trim().toLowerCase();
 
@@ -280,12 +288,7 @@ const runLook: Record<string, { status: DashStatus; label: string }> = {
             class="mx-auto flex w-full max-w-4xl flex-col gap-6 px-5 py-12"
         >
             <div class="flex flex-col items-center text-center">
-                <span
-                    class="flex size-10 items-center justify-center rounded-[10px] border-[0.5px] border-edge-control bg-surface-raised text-fg-tertiary shadow-tile"
-                    aria-hidden="true"
-                >
-                    <FilledIcon name="branch-fill" :size="20" />
-                </span>
+                <EmptyArt chip="branch-fill" />
                 <h2
                     class="mt-4 text-[15px]/6 font-medium tracking-[-0.01em] text-fg-primary"
                 >
@@ -298,6 +301,12 @@ const runLook: Record<string, { status: DashStatus; label: string }> = {
                         )
                     }}
                 </p>
+                <GuideButton
+                    class="mt-4"
+                    to="/guides/workflows"
+                    :label="$t('What’s a workflow?')"
+                    size="md"
+                />
             </div>
             <TemplatePicker
                 :templates="templates"
@@ -507,12 +516,12 @@ const runLook: Record<string, { status: DashStatus; label: string }> = {
                     </DashTd>
                 </DashTr>
             </DashTable>
-            <p
+            <EmptyNote
                 v-if="shown.length === 0"
-                class="px-5 py-10 text-center text-[13px]/5 text-fg-muted"
-            >
-                {{ $t('Nothing matches.') }}
-            </p>
+                :title="$t('Nothing matches.')"
+                clearable
+                @clear="clearFilters"
+            />
         </template>
     </div>
 

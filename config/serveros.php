@@ -27,8 +27,8 @@ return [
     'moves' => env('SERVEROS_MOVES', false),
 
     // The new dashboard's phone layout (tab bar, phone header, pull to refresh, the offline
-    // bar), the groundwork for the iOS and Android apps. Off unless SERVEROS_MOBILE is set:
-    // true, false, or "staff" for the panel's admins only, to try it on real phones first.
+    // bar). The ServerOS app always has it. In a phone's browser it's off unless SERVEROS_MOBILE
+    // is set: true, false, or "staff" for the panel's admins only.
     'mobile' => env('SERVEROS_MOBILE', false),
 
     // Self-hosted behind a Cloudflare Tunnel (SERVEROS_TUNNEL=cloudflare):
@@ -47,6 +47,7 @@ return [
         'privacy_url' => env('SERVEROS_PRIVACY_URL'),
         'source_url' => env('SERVEROS_SOURCE_URL', 'https://github.com/serveroshq/panel'),
         'discord_url' => env('SERVEROS_DISCORD_URL', 'https://discord.gg/serveros'),
+        'roadmap_url' => env('SERVEROS_ROADMAP_URL', 'https://serveros.com/roadmap'),
         'agent_email' => env('SERVEROS_AGENT_EMAIL'),
     ],
 

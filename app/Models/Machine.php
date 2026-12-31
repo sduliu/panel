@@ -51,7 +51,11 @@ use Illuminate\Support\Facades\Storage;
  * @property bool $policy_pending its policy couldn't reach the daemon yet: sent when it next says hello
  * @property int|null $backup_destination_id
  * @property string $backup_schedule off, daily or weekly
+ * @property CarbonImmutable|null $backup_scheduled_at when its backup schedule or destination last changed
+ * @property CarbonImmutable|null $backup_asked_at when its people were asked to turn backups on, once
  * @property int $backup_keep how many backups of each service it keeps to restore from
+ * @property int|null $backup_destination_keep how many backups of each service an S3 destination keeps, or null for all of them
+ * @property string|null $backup_destination_keep_for fingerprint of the destination that number was chosen for
  * @property array<string, int>|null $backup_kept_from per service, the oldest backup id still on it when backup_keep last went up
  * @property array<string, mixed>|null $facts
  * @property array<string, mixed>|null $inventory
@@ -121,8 +125,18 @@ class Machine extends Model
                 throw MachineLimitReached::for($machine->workspace);
             }
         });
+        // A backup is late counting from here, and nobody who set one up needs asking to.
+        static::updating(function (Machine $machine): void {
+            if ($machine->backup_schedule !== 'off' && $machine->isDirty(['backup_schedule', 'backup_destination_id'])) {
+                if (! $machine->isDirty('backup_scheduled_at')) {
+                    $machine->backup_scheduled_at = now();
+                }
+                $machine->backup_asked_at ??= now();
+            }
+        });
         // App copies on it, or of its apps on other machines, go with it — along with its load balancers and elastic workers.
         static::deleting(function (Machine $machine): void {
+            PastBackup::keep($machine);
             app(AppLoadBalancing::class)->machineDeleting($machine);
             app(ElasticNodes::class)->machineDeleting($machine);
             app(AppNodes::class)->machineLeaving($machine, null, deleting: true);
@@ -147,7 +161,10 @@ class Machine extends Model
         return [
             'environment' => MachineEnvironment::class,
             'last_backup_at' => 'datetime',
+            'backup_scheduled_at' => 'datetime',
+            'backup_asked_at' => 'datetime',
             'backup_keep' => 'integer',
+            'backup_destination_keep' => 'integer',
             'backup_kept_from' => 'array',
             'last_seen_at' => 'datetime',
             'connected_at' => 'datetime',
@@ -254,6 +271,12 @@ class Machine extends Model
     public function statusPage(): HasOne
     {
         return $this->hasOne(StatusPage::class);
+    }
+
+    /** @return HasOne<OtelCollector, $this> */
+    public function otelCollector(): HasOne
+    {
+        return $this->hasOne(OtelCollector::class);
     }
 
     /** @return HasOne<MachineReadme, $this> */

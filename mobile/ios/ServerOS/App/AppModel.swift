@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import WidgetKit
 
 /// Which panel the app opens, whether it's locked, and when to lock it again.
 @MainActor
@@ -24,6 +25,7 @@ final class AppModel: ObservableObject {
         Preferences.registerDefaults()
         if Preferences.takeResetRequest() {
             Preferences.panelURL = nil
+            WidgetSignIn.forget()
         }
 
         let panel = Preferences.panelURL
@@ -40,12 +42,18 @@ final class AppModel: ObservableObject {
 
     /// Back to the first-run screen, signed out of the panel on this phone.
     func forgetPanel() {
-        Preferences.panelURL = nil
-        signedIn = false
         WKWebsiteDataStore.default().removeData(
             ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
             modifiedSince: .distantPast
         ) {}
+        leavePanel()
+    }
+
+    /// Back to the first-run screen from the sign-in page, where nobody is signed in to sign out.
+    func leavePanel() {
+        Preferences.panelURL = nil
+        WidgetSignIn.forget()
+        signedIn = false
         withAnimation(.smooth(duration: 0.4)) {
             panel = nil
             locked = false
@@ -60,6 +68,14 @@ final class AppModel: ObservableObject {
         return await Biometrics.unlock(reason: reason)
     }
 
+    /// Signing in with the phone's browser. Its sheet makes the app inactive, which is no reason to cover it.
+    func browserSignIn(_ start: URL, on panel: URL) async -> URL? {
+        authenticating = true
+        defer { authenticating = false }
+
+        return await BrowserSignIn.shared.run(start, on: panel)
+    }
+
     /// A tapped alert's page. Only a path on the panel this app is signed in to opens; it waits for
     /// the lock if there is one.
     func open(path: String?) {
@@ -67,6 +83,17 @@ final class AppModel: ObservableObject {
             return
         }
         pendingPage = page
+    }
+
+    /// A tapped widget. They link to serveros://open; nothing else can send the app one, as the phone
+    /// doesn't know that kind of link as ours.
+    func open(link: URL) {
+        guard link.scheme == "serveros", link.host == "open",
+              let path = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value
+        else {
+            return
+        }
+        open(path: path)
     }
 
     func unlock() {
@@ -91,6 +118,8 @@ final class AppModel: ObservableObject {
             }
             if let since = backgroundedAt, shouldLock(after: Date().timeIntervalSince(since)) {
                 locked = true
+                // The page behind the lock shouldn't keep the keyboard, or what's typed on it.
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             }
             backgroundedAt = nil
             covered = false
@@ -107,6 +136,8 @@ final class AppModel: ObservableObject {
             if backgroundedAt == nil {
                 backgroundedAt = Date()
             }
+            // Back on the home screen, the widgets show what you just saw.
+            WidgetCenter.shared.reloadAllTimelines()
         @unknown default:
             break
         }
@@ -135,8 +166,15 @@ final class AppModel: ObservableObject {
 
     private static let signInPaths = [
         "/login", "/register", "/forgot-password", "/reset-password", "/two-factor-challenge",
-        "/user/confirm-password", "/email/verify", "/install", "/sso", "/auth", "/invitations", "/__dev",
+        "/user/confirm-password", "/email/verify", "/install", "/sso", "/auth", "/app", "/invitations", "/__dev",
     ]
+
+    private static let guestPaths = ["/login", "/register", "/forgot-password", "/reset-password", "/two-factor-challenge", "/sso"]
+
+    /// A page only someone who isn't signed in sees. The app puts its Back button over these.
+    static func isGuestPage(_ url: URL) -> Bool {
+        guestPaths.contains { url.path == $0 || url.path.hasPrefix($0 + "/") }
+    }
 
     static func isSignInPage(_ url: URL) -> Bool {
         let path = url.path.isEmpty ? "/" : url.path

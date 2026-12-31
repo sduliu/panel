@@ -28,6 +28,7 @@ export type ServiceAccount = {
     keys: number;
     lastUsed: string | null;
     createdAt: string | null;
+    canManage: boolean;
 };
 
 const props = defineProps<{
@@ -180,6 +181,8 @@ function line(account: ServiceAccount): string {
     <Tile
         id="service-accounts"
         :title="$t('Service accounts')"
+        guide="/guides/api#make-a-key"
+        :guide-label="$t('What are these for?')"
         :description="
             $t(
                 'Members that aren’t people, for CI, scripts and other tools. They act only through their API keys, never sign in and need no email, and show by name in Activity.',
@@ -215,7 +218,7 @@ function line(account: ServiceAccount): string {
                         >{{ line(account) }}</span
                     >
                 </div>
-                <template v-if="canManage">
+                <template v-if="canManage && account.canManage">
                     <AppButton size="sm" @click="newKey(account)">
                         {{ $t('New key') }}
                     </AppButton>

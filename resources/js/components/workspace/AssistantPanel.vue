@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { Link, router } from '@inertiajs/vue3';
+import { Link, router, usePage } from '@inertiajs/vue3';
 import { trans } from 'laravel-vue-i18n';
 import {
     ArrowUp,
     ArrowUpRight,
+    ChartLine,
     Check,
     Copy,
     Maximize2,
@@ -28,7 +29,13 @@ import {
 import type { Directive, DirectiveBinding } from 'vue';
 import type { AssistantStep } from '@/composables/useAssistant';
 import { useAssistant } from '@/composables/useAssistant';
+import { useRobotSpot } from '@/composables/useRobotSpot';
 import { useFileDrop } from '@/composables/useFileDrop';
+import AssistantRobot from '@/components/assistant/AssistantRobot.vue';
+import ChatChart from '@/components/assistant/ChatChart.vue';
+import DashboardLook from '@/components/assistant/DashboardLook.vue';
+import { suggestionsFor } from '@/components/assistant/suggestions';
+import ReIcon from '@/components/icons/ReIcon.vue';
 import AssistantModelPicker from '@/components/workspace/AssistantModelPicker.vue';
 import { listenForAssistantDrops } from '@/lib/fileDrag';
 import { imageForAi } from '@/lib/imageForAi';
@@ -39,6 +46,7 @@ import { renderMarkdownNodes } from '@/lib/markdown';
 const emit = defineEmits<{ close: [] }>();
 
 const {
+    open,
     items,
     expanded,
     follow,
@@ -49,8 +57,10 @@ const {
     decide,
     stop,
     clear,
+    asking,
     composer: draft,
 } = useAssistant();
+const page = usePage();
 
 const input = useTemplateRef<HTMLTextAreaElement>('input');
 const filePicker = useTemplateRef<HTMLInputElement>('filePicker');
@@ -60,12 +70,7 @@ const attachNote = ref<string | null>(null);
 const scroller = useTemplateRef<HTMLElement>('scroller');
 const copied = ref<number | null>(null);
 
-const suggestions = [
-    trans('Deploy a web app with Postgres and Redis'),
-    trans('Set up deploys on every push to GitHub'),
-    trans('Something on my server looks broken, can you look?'),
-    trans('How do I point my domain at an app?'),
-];
+const suggestions = computed(() => suggestionsFor(page.url.split('?')[0]));
 
 const empty = computed(() => items.value.length === 0);
 
@@ -85,13 +90,47 @@ const waitingOnYou = computed(() =>
 );
 
 const glows = {
-    working: 'rgb(0 229 214 / 0.22)',
+    working: 'rgb(94 113 242 / 0.26)',
     waiting: 'rgb(245 158 11 / 0.2)',
     failed: 'rgb(239 68 68 / 0.16)',
 } as const;
 const glow = computed(() =>
     activity.value ? glows[activity.value] : 'transparent',
 );
+
+// Murphy: large on an empty chat, in the header once it starts.
+const homeSlot = useTemplateRef<HTMLElement>('homeSlot');
+const headSlot = useTemplateRef<HTMLElement>('headSlot');
+const robot = useTemplateRef<HTMLElement>('robot');
+const panel = useTemplateRef<HTMLElement>('panel');
+useRobotSpot({
+    area: panel,
+    robot,
+    slot: () => (empty.value ? homeSlot.value : headSlot.value),
+    moves: () => empty.value,
+    floats: () => empty.value,
+});
+
+const smiling = ref(false);
+let smile: ReturnType<typeof setTimeout> | undefined;
+function cheer() {
+    clearTimeout(smile);
+    smiling.value = true;
+    smile = setTimeout(() => (smiling.value = false), 2200);
+}
+onBeforeUnmount(() => clearTimeout(smile));
+const mood = computed(() =>
+    activity.value === 'working'
+        ? 'thinking'
+        : smiling.value
+          ? 'happy'
+          : 'calm',
+);
+watch(open, (now) => now && cheer(), { immediate: true });
+watch(streaming, (now) => {
+    const last = items.value.at(-1);
+    if (!now && last?.kind === 'text') cheer();
+});
 
 const allowanceLow = computed(() => {
     const a = allowance.value;
@@ -159,7 +198,6 @@ function onPaste(event: ClipboardEvent) {
 }
 
 // Dropped anywhere on the panel or in the gap beside it; the page's deploy drop leaves both alone.
-const panel = useTemplateRef<HTMLElement>('panel');
 const {
     over: dropping,
     refused: dropRefused,
@@ -266,7 +304,9 @@ watch(
             .map((item) =>
                 item.kind === 'step'
                     ? `${item.state}${item.summary ?? ''}`
-                    : item.text.length,
+                    : item.kind === 'chart'
+                      ? item.id
+                      : item.text.length,
             )
             .join(),
     async () => {
@@ -322,7 +362,7 @@ const focusRing =
 <template>
     <section
         ref="panel"
-        class="relative isolate flex h-full min-h-0 flex-col overflow-hidden font-ui text-(--ds-text)"
+        class="relative isolate flex h-full min-h-0 flex-col overflow-hidden font-ui text-(--ds-text) max-lg:pt-[env(safe-area-inset-top)]"
         :aria-label="$t('Ask AI')"
     >
         <div
@@ -330,15 +370,26 @@ const focusRing =
             :style="{ '--assistant-glow': glow }"
             aria-hidden="true"
         />
+        <div
+            class="assistant-light pointer-events-none absolute inset-0 -z-10"
+            :class="{ 'opacity-0': !empty }"
+            aria-hidden="true"
+        />
         <header
-            class="flex h-13 shrink-0 items-center gap-2.5 border-b border-(--ds-divider) pr-2 pl-4"
+            class="flex h-13 shrink-0 items-center gap-1.5 border-b pr-2 pl-2.5 transition-colors duration-300"
+            :class="empty ? 'border-transparent' : 'border-(--ds-divider)'"
         >
-            <img
-                src="/images/landing/serveros-logo.svg"
-                alt=""
-                class="size-4 shrink-0 object-contain invert dark:invert-0"
+            <span
+                ref="headSlot"
+                class="-mt-1.5 size-12 shrink-0"
+                aria-hidden="true"
             />
-            <h2 class="grow text-[14px]/5 font-medium">{{ $t('Ask AI') }}</h2>
+            <h2
+                class="grow text-[15px]/5 font-medium tracking-[-0.01em] transition-opacity duration-300"
+                :class="{ 'opacity-0': empty }"
+            >
+                Murphy
+            </h2>
             <div class="flex items-center gap-0.5">
                 <button
                     type="button"
@@ -406,36 +457,51 @@ const focusRing =
 
         <div
             ref="scroller"
-            class="assistant-scroll min-h-0 grow overflow-y-auto overscroll-contain px-4"
+            class="min-h-0 grow overflow-y-auto overscroll-contain"
+            :class="empty ? 'assistant-home' : 'assistant-scroll px-4'"
         >
-            <div
-                v-if="empty"
-                class="mx-auto flex min-h-full w-full max-w-[720px] flex-col justify-end pb-4"
-            >
-                <p class="text-[20px]/7 font-medium tracking-[-0.01em]">
-                    {{ ' ' + $t('What can I do for you?') + ' ' }}
-                </p>
-                <p class="mt-1 text-[13px]/5 text-(--ds-text-muted)">
-                    {{
-                        ' ' +
-                        $t(
-                            'Ask a question, or tell me what to do: deploy an app, set up a workflow, look into a problem. You watch me work, and every change waits for your approval.',
-                        ) +
-                        ' '
-                    }}
-                </p>
-                <ul class="mt-5 flex flex-col gap-2">
-                    <li v-for="suggestion in suggestions" :key="suggestion">
-                        <button
-                            type="button"
-                            class="assistant-key w-full cursor-pointer rounded-[8px] px-3 py-2 text-left text-[13px]/5"
-                            :class="focusRing"
-                            @click="ask(suggestion)"
+            <div v-if="empty" class="flex min-h-full flex-col justify-end">
+                <div class="mx-auto w-full max-w-[720px] px-5 pb-6">
+                    <div
+                        ref="homeSlot"
+                        class="assistant-slot -mb-5 -ml-7 size-[212px]"
+                        aria-hidden="true"
+                    />
+                    <p
+                        class="assistant-rise text-[27px]/8 font-medium tracking-[-0.03em] text-(--ds-text-strong)"
+                    >
+                        {{ $t('Hi, I’m Murphy.') }}<br />{{
+                            $t('What can I do for you?')
+                        }}
+                    </p>
+                </div>
+                <div class="rounded-t-[20px] bg-surface-main pt-3">
+                    <ul
+                        data-assistant-idle
+                        class="mx-auto flex w-full max-w-[744px] flex-col gap-1.5 px-3 pb-3"
+                    >
+                        <li
+                            v-for="(suggestion, n) in suggestions"
+                            :key="suggestion.text"
+                            class="assistant-rise"
+                            :style="{ animationDelay: `${60 + n * 30}ms` }"
                         >
-                            {{ suggestion }}
-                        </button>
-                    </li>
-                </ul>
+                            <button
+                                type="button"
+                                class="assistant-row flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-[12px] px-3.5 py-2.5 text-left text-[13.5px]/5 text-(--ds-text)"
+                                :class="focusRing"
+                                @click="ask(suggestion.text)"
+                            >
+                                <ReIcon
+                                    :name="suggestion.icon"
+                                    :size="18"
+                                    class="text-(--ds-blue)"
+                                />
+                                {{ suggestion.text }}
+                            </button>
+                        </li>
+                    </ul>
+                </div>
             </div>
 
             <ol
@@ -445,7 +511,11 @@ const focusRing =
             >
                 <li
                     v-for="(item, index) in items"
-                    :key="item.kind === 'step' ? item.id : `i${index}`"
+                    :key="
+                        item.kind === 'step' || item.kind === 'chart'
+                            ? item.id
+                            : `i${index}`
+                    "
                     class="flex flex-col"
                     :class="{
                         'items-end': item.kind === 'user',
@@ -470,8 +540,21 @@ const focusRing =
                             />
                         </div>
                         <p
+                            v-if="item.about"
+                            class="mb-1 flex max-w-[85%] items-center gap-1.5 text-[12px]/4 text-(--ds-text-muted)"
+                        >
+                            <ChartLine
+                                class="size-3.5 shrink-0"
+                                :stroke-width="1.8"
+                                aria-hidden="true"
+                            />
+                            <span class="truncate" :title="item.about">{{
+                                item.about
+                            }}</span>
+                        </p>
+                        <p
                             v-if="item.text"
-                            class="assistant-bubble max-w-[85%] rounded-[8px] px-3.5 py-2 text-[13px]/5 break-words whitespace-pre-wrap"
+                            class="assistant-bubble max-w-[85%] rounded-[16px] rounded-br-[5px] px-3.5 py-2 text-[13px]/5 break-words whitespace-pre-wrap"
                         >
                             {{ item.text }}
                         </p>
@@ -483,6 +566,11 @@ const focusRing =
                     >
                         {{ item.text }}
                     </p>
+
+                    <ChatChart
+                        v-else-if="item.kind === 'chart'"
+                        :chart="item.chart"
+                    />
 
                     <div
                         v-else-if="
@@ -513,12 +601,17 @@ const focusRing =
                                                   'This can’t be undone. Check it before you approve.',
                                               )
                                             : $t(
-                                                  'Ask AI wants to make this change.',
+                                                  'Murphy wants to make this change.',
                                               )
                                     }}
                                 </p>
                             </div>
                         </div>
+                        <DashboardLook
+                            v-if="item.approval.preview"
+                            :look="item.approval.preview"
+                            class="mx-3.5 mt-3 rounded-[9px] bg-(--ds-panel) p-3"
+                        />
                         <dl
                             v-if="item.approval.fields.length"
                             class="mx-3.5 mt-2.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-[7px] bg-(--ds-panel) px-3 py-2 text-[12px]/4"
@@ -626,7 +719,7 @@ const focusRing =
                                 >
                                 <span
                                     v-if="item.detail"
-                                    class="shrink-[2] truncate text-(--ds-text-muted)"
+                                    class="shrink-[99] truncate text-(--ds-text-muted)"
                                     :title="item.detail"
                                     >{{ item.detail }}</span
                                 >
@@ -721,146 +814,187 @@ const focusRing =
         </div>
 
         <form
-            class="mx-auto w-full max-w-[744px] shrink-0 px-3 pt-1 pb-3"
+            class="w-full shrink-0 px-3 pt-1 pb-3 max-lg:pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+            :class="{ 'bg-surface-main': empty }"
             @submit.prevent="ask()"
         >
-            <div
-                v-if="attachments.length"
-                class="mb-2 flex flex-wrap gap-1.5"
-                :aria-label="$t('Images to send')"
-            >
+            <div class="mx-auto w-full max-w-[720px]">
                 <div
-                    v-for="(image, n) in attachments"
-                    :key="n"
-                    class="group relative"
+                    v-if="attachments.length"
+                    class="mb-2 flex flex-wrap gap-1.5"
+                    :aria-label="$t('Images to send')"
                 >
-                    <img
-                        :src="image"
-                        :alt="$t('Image :n', { n: String(n + 1) })"
-                        class="size-14 rounded-[8px] object-cover shadow-[0_0_0_1px_var(--ds-border)]"
+                    <div
+                        v-for="(image, n) in attachments"
+                        :key="n"
+                        class="group relative"
+                    >
+                        <img
+                            :src="image"
+                            :alt="$t('Image :n', { n: String(n + 1) })"
+                            class="size-14 rounded-[8px] object-cover shadow-[0_0_0_1px_var(--ds-border)]"
+                        />
+                        <button
+                            type="button"
+                            class="absolute -top-1.5 -right-1.5 flex size-5 cursor-pointer items-center justify-center rounded-full bg-(--ds-text) text-(--ds-frame) shadow-sm"
+                            :class="focusRing"
+                            :aria-label="
+                                $t('Remove image :n', { n: String(n + 1) })
+                            "
+                            @click="attachments.splice(n, 1)"
+                        >
+                            <X class="size-3" :stroke-width="2.4" />
+                        </button>
+                    </div>
+                </div>
+                <div
+                    v-if="asking"
+                    class="mb-2 flex w-fit max-w-full items-center gap-1.5 rounded-[8px] bg-(--ds-active) py-1 pr-1 pl-2 text-[12px]/4 text-(--ds-text-secondary)"
+                >
+                    <ChartLine
+                        class="size-3.5 shrink-0"
+                        :stroke-width="1.8"
+                        aria-hidden="true"
                     />
+                    <span class="truncate" :title="asking.title">{{
+                        $t('About :chart', { chart: asking.title })
+                    }}</span>
                     <button
                         type="button"
-                        class="absolute -top-1.5 -right-1.5 flex size-5 cursor-pointer items-center justify-center rounded-full bg-(--ds-text) text-(--ds-frame) shadow-sm"
+                        class="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-(--ds-text-muted) hover:bg-(--ds-hover) hover:text-(--ds-text)"
                         :class="focusRing"
-                        :aria-label="
-                            $t('Remove image :n', { n: String(n + 1) })
-                        "
-                        @click="attachments.splice(n, 1)"
+                        :aria-label="$t('Not about this chart')"
+                        @click="asking = null"
                     >
-                        <X class="size-3" :stroke-width="2.4" />
+                        <X class="size-3" :stroke-width="2.2" />
                     </button>
                 </div>
-            </div>
-            <p
-                v-if="attachNote"
-                class="mb-2 text-[12px]/4 text-(--ds-text-muted)"
-                role="status"
-            >
-                {{ attachNote }}
-            </p>
-            <div
-                class="assistant-input relative rounded-[10px] px-3 pt-2 pb-1.5"
-                :class="{ 'outline-2 outline-(--ds-ring)': dropping }"
-            >
-                <span
-                    v-if="dropping"
-                    class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[10px] bg-(--ds-frame) text-[13px]/5 font-medium text-(--ds-text)"
-                    aria-hidden="true"
-                >
-                    {{
-                        dropRefused
-                            ? $t('Only images can be attached here.')
-                            : $t('Drop images to attach')
-                    }}
-                </span>
-                <label for="assistant-input" class="sr-only">{{
-                    $t('Ask or tell Ask AI what to do')
-                }}</label>
-                <textarea
-                    id="assistant-input"
-                    ref="input"
-                    v-model="draft"
-                    rows="1"
-                    :placeholder="
-                        waitingOnYou
-                            ? $t('Approve above, or say what to do instead…')
-                            : $t('Ask, or tell me what to do…')
-                    "
-                    class="block max-h-37 min-h-7 w-full resize-none bg-transparent py-1 text-[13px]/5 text-(--ds-text) outline-none placeholder:text-(--ds-text-muted)"
-                    @input="resize"
-                    @keydown="onKeydown"
-                    @paste="onPaste"
-                />
-                <input
-                    ref="filePicker"
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    multiple
-                    class="sr-only"
-                    tabindex="-1"
-                    @change="onPick"
-                />
-                <div class="mt-1 flex items-center gap-1">
-                    <button
-                        type="button"
-                        class="-ml-1.5 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-(--ds-text-muted) hover:bg-(--ds-hover) hover:text-(--ds-text) disabled:cursor-default disabled:opacity-50"
-                        :class="focusRing"
-                        :disabled="attachments.length >= MAX_IMAGES"
-                        :aria-label="$t('Add images')"
-                        :title="
-                            $t('Add images. You can paste or drop them too.')
-                        "
-                        @click="filePicker?.click()"
-                    >
-                        <ImagePlus class="size-4" :stroke-width="1.9" />
-                    </button>
-                    <span class="grow" />
-                    <AssistantModelPicker mode="button" />
-                    <button
-                        v-if="streaming"
-                        type="button"
-                        class="assistant-key flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[7px]"
-                        :class="focusRing"
-                        :aria-label="$t('Stop')"
-                        :title="$t('Stop')"
-                        @click="stop"
-                    >
-                        <Square class="size-3" fill="currentColor" />
-                    </button>
-                    <button
-                        v-else
-                        type="submit"
-                        class="assistant-key flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[7px] disabled:cursor-default"
-                        :class="focusRing"
-                        :disabled="!draft.trim() && attachments.length === 0"
-                        :aria-label="$t('Send')"
-                        :title="$t('Send')"
-                    >
-                        <ArrowUp class="size-4" :stroke-width="2.2" />
-                    </button>
-                </div>
-            </div>
-            <div
-                class="mt-2 space-y-0.5 text-center text-[12px]/4 text-(--ds-text-muted)"
-            >
-                <p>
-                    {{
-                        ' ' +
-                        $t(
-                            'Changes wait for your approval. Answers can be wrong.',
-                        ) +
-                        ' '
-                    }}
-                    <AssistantModelPicker mode="note" />
-                </p>
                 <p
-                    v-if="allowanceLine"
-                    :class="allowanceLow ? 'text-(--ds-amber)' : ''"
+                    v-if="attachNote"
+                    class="mb-2 text-[12px]/4 text-(--ds-text-muted)"
+                    role="status"
                 >
-                    {{ allowanceLine }}
+                    {{ attachNote }}
                 </p>
+                <div
+                    class="assistant-input relative rounded-[14px] px-3 pt-2 pb-1.5"
+                    :class="{ 'outline-2 outline-(--ds-ring)': dropping }"
+                >
+                    <span
+                        v-if="dropping"
+                        class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[14px] bg-(--ds-frame) text-[13px]/5 font-medium text-(--ds-text)"
+                        aria-hidden="true"
+                    >
+                        {{
+                            dropRefused
+                                ? $t('Only images can be attached here.')
+                                : $t('Drop images to attach')
+                        }}
+                    </span>
+                    <label for="assistant-input" class="sr-only">{{
+                        $t('Ask or tell Ask AI what to do')
+                    }}</label>
+                    <textarea
+                        id="assistant-input"
+                        ref="input"
+                        v-model="draft"
+                        rows="1"
+                        :placeholder="
+                            waitingOnYou
+                                ? $t(
+                                      'Approve above, or say what to do instead…',
+                                  )
+                                : asking
+                                  ? $t('What do you want to know about it?')
+                                  : $t('Ask, or tell me what to do…')
+                        "
+                        class="block max-h-37 min-h-7 w-full resize-none bg-transparent py-1 text-[13px]/5 text-(--ds-text) outline-none placeholder:text-(--ds-text-muted) max-lg:text-[16px]/6"
+                        @input="resize"
+                        @keydown="onKeydown"
+                        @paste="onPaste"
+                    />
+                    <input
+                        ref="filePicker"
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        multiple
+                        class="sr-only"
+                        tabindex="-1"
+                        @change="onPick"
+                    />
+                    <div class="mt-1 flex items-center gap-1">
+                        <button
+                            type="button"
+                            class="-ml-1.5 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-(--ds-text-muted) hover:bg-(--ds-hover) hover:text-(--ds-text) disabled:cursor-default disabled:opacity-50"
+                            :class="focusRing"
+                            :disabled="attachments.length >= MAX_IMAGES"
+                            :aria-label="$t('Add images')"
+                            :title="
+                                $t(
+                                    'Add images. You can paste or drop them too.',
+                                )
+                            "
+                            @click="filePicker?.click()"
+                        >
+                            <ImagePlus class="size-4" :stroke-width="1.9" />
+                        </button>
+                        <span class="grow" />
+                        <AssistantModelPicker mode="button" />
+                        <button
+                            v-if="streaming"
+                            type="button"
+                            class="assistant-key flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[7px]"
+                            :class="focusRing"
+                            :aria-label="$t('Stop')"
+                            :title="$t('Stop')"
+                            @click="stop"
+                        >
+                            <Square class="size-3" fill="currentColor" />
+                        </button>
+                        <button
+                            v-else
+                            type="submit"
+                            class="assistant-key assistant-send flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[9px] disabled:cursor-default"
+                            :class="focusRing"
+                            :disabled="
+                                !draft.trim() && attachments.length === 0
+                            "
+                            :aria-label="$t('Send')"
+                            :title="$t('Send')"
+                        >
+                            <ArrowUp class="size-4" :stroke-width="2.2" />
+                        </button>
+                    </div>
+                </div>
+                <div
+                    data-assistant-idle
+                    class="mt-2 space-y-0.5 text-center text-[12px]/4 text-(--ds-text-muted)"
+                >
+                    <p>
+                        {{
+                            ' ' +
+                            $t(
+                                'Changes wait for your approval. Answers can be wrong.',
+                            ) +
+                            ' '
+                        }}
+                        <AssistantModelPicker mode="note" />
+                    </p>
+                    <p
+                        v-if="allowanceLine"
+                        :class="allowanceLow ? 'text-(--ds-amber)' : ''"
+                    >
+                        {{ allowanceLine }}
+                    </p>
+                </div>
             </div>
         </form>
+        <div
+            ref="robot"
+            class="pointer-events-none absolute top-0 left-0 w-[212px] origin-top-left opacity-0"
+            aria-hidden="true"
+        >
+            <AssistantRobot :mood="mood" class="assistant-robot" />
+        </div>
     </section>
 </template>

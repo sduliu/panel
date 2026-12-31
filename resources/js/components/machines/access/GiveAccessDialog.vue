@@ -10,6 +10,7 @@ import {
     Dialog,
     DialogContent,
     DialogDescription,
+    DialogEsc,
     DialogTitle,
 } from '@/components/ui/dialog';
 import { SelectMenu } from '@/components/ui/select';
@@ -243,10 +244,7 @@ function submit(): void {
                             }}
                         </DialogDescription>
                     </div>
-                    <kbd
-                        class="flex h-5 items-center rounded-[5px] border-[0.5px] border-edge-strong px-1.5 font-ui text-[11px]/[14px] text-fg-muted"
-                        >Esc</kbd
-                    >
+                    <DialogEsc />
                 </div>
 
                 <div class="flex flex-col gap-3.5 px-5 pb-[18px]">
@@ -339,7 +337,7 @@ function submit(): void {
                                 class="flex w-full cursor-pointer items-center gap-2.5 rounded-[6px] py-1.5 pr-2.5 pl-2 text-left"
                                 :class="
                                     index === highlighted
-                                        ? 'bg-[#ececec] dark:bg-[#292929]'
+                                        ? 'bg-(color:--light-ec) dark:bg-(color:--dark-29)'
                                         : 'hover:bg-surface-hover'
                                 "
                                 @mousedown.prevent
@@ -372,7 +370,7 @@ function submit(): void {
                             class="flex w-full items-center gap-2.5 py-[7px] pr-2.5 pl-2 text-left"
                             :class="[
                                 suggestions.length
-                                    ? 'border-t-[0.5px] border-[#e2e2e2] dark:border-[#292929]'
+                                    ? 'border-t-[0.5px] border-(color:--light-e2) dark:border-(color:--dark-29)'
                                     : '',
                                 typedEmail
                                     ? 'cursor-pointer rounded-[6px] hover:bg-surface-hover'
@@ -383,7 +381,7 @@ function submit(): void {
                             @click="typedEmail && addExternal(typedEmail)"
                         >
                             <span
-                                class="flex size-[22px] items-center justify-center rounded-full border-[0.5px] border-dashed border-[#c4c4c4] dark:border-[#4d4d4d]"
+                                class="flex size-[22px] items-center justify-center rounded-full border-[0.5px] border-dashed border-(color:--light-c4) dark:border-(color:--dark-4d)"
                             >
                                 <FilledIcon
                                     name="plus-fill"

@@ -2,6 +2,7 @@
 
 namespace App\Support\Backups;
 
+use App\Models\Activity;
 use App\Models\BackupDestination;
 use App\Models\Machine;
 use App\Models\User;
@@ -76,6 +77,18 @@ class BackupDestinations
     }
 
     /**
+     * Whether an edit sends backups to another bucket or folder, not only
+     * there with other keys.
+     *
+     * @param  array<string, mixed>  $before
+     * @param  array<string, mixed>  $after
+     */
+    public function elsewhere(array $before, array $after): bool
+    {
+        return array_any(['endpoint', 'bucket', 'prefix'], fn (string $key) => ($before[$key] ?? '') !== ($after[$key] ?? ''));
+    }
+
+    /**
      * @param  array<string, mixed>  $input
      *
      * @throws ValidationException
@@ -107,6 +120,41 @@ class BackupDestinations
         $this->receivers->setUp($destination, $by);
 
         return $destination;
+    }
+
+    /**
+     * Backs these machines up here every day. Only ones without a schedule:
+     * a machine that backs up somewhere already keeps its own settings, and
+     * one that takes the backups can't keep its own.
+     *
+     * @param  list<int>  $ids
+     * @return list<string> the machines it turned on, by name
+     */
+    public function cover(BackupDestination $destination, array $ids, User $by): array
+    {
+        $names = [];
+        foreach ($destination->workspace->machines()->whereKey($ids)->where('backup_schedule', 'off')->orderBy('name')->get() as $machine) {
+            if ($machine->id === $destination->machine_id) {
+                continue;
+            }
+            $destinationKeep = BackupRunner::destinationKeepAfter($machine, $destination);
+            $machine->forceFill([
+                'backup_destination_id' => $destination->id,
+                'backup_schedule' => 'daily',
+                'backup_destination_keep' => $destinationKeep,
+                'backup_destination_keep_for' => $destinationKeep === null ? null : $destination->keepKey(),
+            ]);
+            $keepChanged = $machine->isDirty(['backup_destination_keep', 'backup_destination_keep_for']);
+            $machine->save();
+            Activity::record($destination->workspace, 'backups.schedule', $machine->name, $machine, $by, [
+                'schedule' => 'daily',
+                'destination' => $destination->name,
+                ...($keepChanged ? ['destinationKeep' => $destinationKeep ?? 'all'] : []),
+            ]);
+            $names[] = $machine->name;
+        }
+
+        return $names;
     }
 
     /**

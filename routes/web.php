@@ -9,10 +9,13 @@ use App\Http\Controllers\AppSentryController;
 use App\Http\Controllers\AppSiteController;
 use App\Http\Controllers\AppVersionController;
 use App\Http\Controllers\AssistantController;
+use App\Http\Controllers\Auth\AppSignInController;
 use App\Http\Controllers\Auth\SocialLoginController;
 use App\Http\Controllers\BackupController;
 use App\Http\Controllers\BackupDestinationController;
 use App\Http\Controllers\BackupStorageController;
+use App\Http\Controllers\ChartAlertController;
+use App\Http\Controllers\ChartDashboardController;
 use App\Http\Controllers\ChatAccountController;
 use App\Http\Controllers\ChatChannelsController;
 use App\Http\Controllers\CloudflareDomainController;
@@ -31,6 +34,7 @@ use App\Http\Controllers\DiscordConnectionController;
 use App\Http\Controllers\DockerHubController;
 use App\Http\Controllers\DomainCheckController;
 use App\Http\Controllers\EvidenceController;
+use App\Http\Controllers\ExploreController;
 use App\Http\Controllers\FixController;
 use App\Http\Controllers\GitHubAppSetupController;
 use App\Http\Controllers\GitHubConnectionController;
@@ -93,9 +97,12 @@ use App\Http\Controllers\StartWithAgentsController;
 use App\Http\Controllers\StatusIncidentController;
 use App\Http\Controllers\StatusSubscriptionController;
 use App\Http\Controllers\SupportBundleController;
+use App\Http\Controllers\SupportReportController;
 use App\Http\Controllers\TagController;
 use App\Http\Controllers\TailnetController;
+use App\Http\Controllers\TelemetryController;
 use App\Http\Controllers\ThemeShareController;
+use App\Http\Controllers\TraceController;
 use App\Http\Controllers\UnsubscribeController;
 use App\Http\Controllers\UpdatesController;
 use App\Http\Controllers\WorkflowController;
@@ -142,6 +149,9 @@ use App\Support\WorkspaceSlugs;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Http\Request;
 
+// Jobs go by UUID. Anything else is a 404 here, not an error from the database.
+Route::pattern('job', '[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}');
+
 if (app()->isLocal()) {
     Route::get('/__dev/login/{id}', function (int $id, Request $request) {
         auth()->loginUsingId($id, true);
@@ -157,6 +167,15 @@ Route::middleware(['guest', 'throttle:20,1'])->group(function () {
     Route::post('auth/{provider}/credential', [SocialLoginController::class, 'credential'])->whereIn('provider', ['google'])->name('oauth.credential');
 });
 Route::get('auth/{provider}/callback', [SocialLoginController::class, 'callback'])->middleware('throttle:20,1')->whereIn('provider', SocialAccount::PROVIDERS)->name('oauth.callback');
+
+// Signing in to the ServerOS app on a phone with something only a real browser can do.
+Route::middleware('throttle:30,1')->group(function () {
+    Route::get('app/sign-in/{way}', [AppSignInController::class, 'start'])->whereIn('way', [...SocialAccount::PROVIDERS, AppSignInController::BROWSER])->name('app-sign-in.start');
+    Route::get('app/signed-in', [AppSignInController::class, 'show'])->name('app-sign-in.show');
+    Route::post('app/signed-in', [AppSignInController::class, 'store'])->name('app-sign-in.store');
+    Route::post('app/signed-in/other', [AppSignInController::class, 'other'])->name('app-sign-in.other');
+    Route::get('app/open', [AppSignInController::class, 'open'])->name('app-sign-in.open');
+});
 
 app(Extensions::class)->loadRoutes(Extensions::SIGN_IN);
 
@@ -322,10 +341,12 @@ Route::domain(Dashboard::host())
         Route::post('backups/{backup}/restore', [BackupController::class, 'restore'])->withoutScopedBindings()->middleware('throttle:10,1')->name('workspace.backups.restore');
         Route::post('backup-destinations', [BackupDestinationController::class, 'store'])->name('workspace.backup-destinations.store');
         Route::put('backup-destinations/{destination}', [BackupDestinationController::class, 'update'])->withoutScopedBindings()->name('workspace.backup-destinations.update');
+        Route::post('backup-destinations/{destination}/machines', [BackupDestinationController::class, 'cover'])->withoutScopedBindings()->name('workspace.backup-destinations.cover');
         Route::post('backup-destinations/{destination}/retry', [BackupDestinationController::class, 'retry'])->withoutScopedBindings()->middleware('throttle:10,1')->name('workspace.backup-destinations.retry');
         Route::delete('backup-destinations/{destination}', [BackupDestinationController::class, 'destroy'])->withoutScopedBindings()->name('workspace.backup-destinations.destroy');
         Route::get('services', [ServiceController::class, 'index'])->name('workspace.services.index');
         Route::get('deployments', [DeploymentController::class, 'index'])->name('workspace.deployments.index');
+        Route::post('deployments/dismiss', [DeploymentController::class, 'dismiss'])->name('workspace.deployments.dismiss');
         Route::get('projects', [ProjectController::class, 'index'])->name('workspace.projects.index');
         Route::post('projects', [ProjectController::class, 'store'])->name('workspace.projects.store');
         Route::post('imports', [ImportController::class, 'store'])->middleware('throttle:10,1')->name('workspace.imports.store');
@@ -358,6 +379,7 @@ Route::domain(Dashboard::host())
         Route::post('marketplace/submissions', [MarketplaceController::class, 'submit'])->middleware('throttle:10,1')->name('workspace.marketplace.submit');
         Route::get('evidence', [EvidenceController::class, 'index'])->name('workspace.evidence.index');
         Route::get('evidence/download', [EvidenceController::class, 'download'])->middleware('throttle:10,1')->name('workspace.evidence.download');
+        Route::put('evidence/targets', [EvidenceController::class, 'updateTargets'])->middleware('throttle:20,1')->name('workspace.evidence.targets.update');
         Route::post('evidence/reviews', [EvidenceController::class, 'storeReview'])->middleware('throttle:20,1')->name('workspace.evidence.reviews.store');
         Route::get('integrations', [IntegrationController::class, 'index'])->name('workspace.integrations');
         Route::get('integrations/discord/install', [DiscordConnectionController::class, 'install'])->middleware('throttle:10,1')->name('workspace.integrations.discord.install');
@@ -459,6 +481,35 @@ Route::domain(Dashboard::host())
         Route::post('monitors', [MonitorController::class, 'store'])->middleware('throttle:30,1')->name('workspace.monitors.store');
         Route::put('monitor-alerts', [MonitorController::class, 'updateAlerts'])->middleware('throttle:20,1')->name('workspace.monitors.alerts.update');
         Route::post('monitor-alerts/test', [MonitorController::class, 'testAlert'])->middleware('throttle:10,1')->name('workspace.monitors.alerts.test');
+        Route::get('monitors/traces', [TraceController::class, 'index'])->name('workspace.traces.index');
+        Route::get('monitors/traces/{trace}', [TraceController::class, 'show'])->where('trace', '[0-9a-fA-F]{32}')->name('workspace.traces.show');
+        Route::get('monitors/telemetry', [TelemetryController::class, 'index'])->name('workspace.telemetry.index');
+        Route::post('monitors/telemetry', [TelemetryController::class, 'store'])->middleware('throttle:20,1')->name('workspace.telemetry.store');
+        Route::post('monitors/telemetry/machines', [TelemetryController::class, 'turnOn'])->middleware('throttle:20,1')->name('workspace.telemetry.machines.on');
+        Route::delete('monitors/telemetry/machines', [TelemetryController::class, 'turnOff'])->middleware('throttle:20,1')->name('workspace.telemetry.machines.off');
+        Route::put('monitors/telemetry/{destination}', [TelemetryController::class, 'update'])->whereNumber('destination')->withoutScopedBindings()->middleware('throttle:20,1')->name('workspace.telemetry.update');
+        Route::patch('monitors/telemetry/{destination}/pause', [TelemetryController::class, 'pause'])->whereNumber('destination')->withoutScopedBindings()->middleware('throttle:20,1')->name('workspace.telemetry.pause');
+        Route::post('monitors/telemetry/{destination}/test', [TelemetryController::class, 'test'])->whereNumber('destination')->withoutScopedBindings()->middleware('throttle:10,1')->name('workspace.telemetry.test');
+        Route::delete('monitors/telemetry/{destination}', [TelemetryController::class, 'destroy'])->whereNumber('destination')->withoutScopedBindings()->name('workspace.telemetry.destroy');
+        Route::get('monitors/explore', [ExploreController::class, 'index'])->name('workspace.explore.index');
+        Route::post('monitors/explore', [ExploreController::class, 'run'])->middleware('throttle:300,1')->name('workspace.explore.run');
+        Route::post('monitors/explore/charts', [ExploreController::class, 'charts'])->middleware('throttle:120,1')->name('workspace.explore.charts');
+        Route::post('monitors/explore/why', [ExploreController::class, 'why'])->middleware('throttle:60,1')->name('workspace.explore.why');
+        Route::post('monitors/explore/words', [ExploreController::class, 'words'])->middleware('throttle:30,1')->name('workspace.explore.words');
+        Route::post('monitors/explore/values', [ExploreController::class, 'values'])->middleware('throttle:120,1')->name('workspace.explore.values');
+        Route::get('monitors/dashboards', [ChartDashboardController::class, 'index'])->name('workspace.dashboards.index');
+        Route::post('monitors/dashboards', [ChartDashboardController::class, 'store'])->middleware('throttle:20,1')->name('workspace.dashboards.store');
+        Route::get('monitors/dashboards/{dashboard}', [ChartDashboardController::class, 'show'])->whereNumber('dashboard')->withoutScopedBindings()->name('workspace.dashboards.show');
+        Route::put('monitors/dashboards/{dashboard}', [ChartDashboardController::class, 'update'])->whereNumber('dashboard')->withoutScopedBindings()->middleware('throttle:60,1')->name('workspace.dashboards.update');
+        Route::post('monitors/dashboards/{dashboard}/charts', [ChartDashboardController::class, 'add'])->whereNumber('dashboard')->withoutScopedBindings()->middleware('throttle:60,1')->name('workspace.dashboards.add');
+        Route::post('monitors/dashboards/{dashboard}/duplicate', [ChartDashboardController::class, 'duplicate'])->whereNumber('dashboard')->withoutScopedBindings()->middleware('throttle:20,1')->name('workspace.dashboards.duplicate');
+        Route::delete('monitors/dashboards/{dashboard}', [ChartDashboardController::class, 'destroy'])->whereNumber('dashboard')->withoutScopedBindings()->name('workspace.dashboards.destroy');
+        Route::get('monitors/alerts', [ChartAlertController::class, 'index'])->name('workspace.alerts.index');
+        Route::post('monitors/alerts', [ChartAlertController::class, 'store'])->middleware('throttle:20,1')->name('workspace.alerts.store');
+        Route::get('monitors/alerts/{alert}', [ChartAlertController::class, 'show'])->whereNumber('alert')->withoutScopedBindings()->name('workspace.alerts.show');
+        Route::put('monitors/alerts/{alert}', [ChartAlertController::class, 'update'])->whereNumber('alert')->withoutScopedBindings()->middleware('throttle:20,1')->name('workspace.alerts.update');
+        Route::patch('monitors/alerts/{alert}/pause', [ChartAlertController::class, 'pause'])->whereNumber('alert')->withoutScopedBindings()->middleware('throttle:20,1')->name('workspace.alerts.pause');
+        Route::delete('monitors/alerts/{alert}', [ChartAlertController::class, 'destroy'])->whereNumber('alert')->withoutScopedBindings()->name('workspace.alerts.destroy');
         Route::get('monitors/{monitor}', [MonitorController::class, 'show'])->withoutScopedBindings()->name('workspace.monitors.show');
         Route::put('monitors/{monitor}', [MonitorController::class, 'update'])->withoutScopedBindings()->name('workspace.monitors.update');
         Route::patch('monitors/{monitor}/pause', [MonitorController::class, 'pause'])->withoutScopedBindings()->name('workspace.monitors.pause');
@@ -656,6 +707,7 @@ Route::domain(Dashboard::host())
         Route::put('settings/panel-backups', [PanelBackupController::class, 'update'])->middleware('throttle:10,1')->name('workspace.panel-backups.update');
         Route::post('settings/panel-backups/key', [PanelBackupController::class, 'key'])->middleware('throttle:5,1')->name('workspace.panel-backups.key');
         Route::post('settings/panel-backups/key/confirm', [PanelBackupController::class, 'confirmKey'])->middleware('throttle:10,1')->name('workspace.panel-backups.confirm-key');
+        Route::get('settings/support-report', SupportReportController::class)->middleware('throttle:20,1')->name('workspace.support-report');
         Route::get('settings/support-bundle', SupportBundleController::class)->middleware('throttle:5,1')->name('workspace.support-bundle');
         Route::delete('settings/github/{installation}', [GitHubConnectionController::class, 'destroy'])->withoutScopedBindings()->name('workspace.github.destroy');
         Route::post('settings/registries', [WorkspaceRegistryController::class, 'store'])->middleware('throttle:20,1')->name('workspace.registries.store');
@@ -751,3 +803,9 @@ Route::domain(Dashboard::host())
             Route::get('settings/license', CommunityLicenseController::class)->name('workspace.settings.license');
         }
     });
+
+// An address on the dashboard that no page has. Without a route there's no session either, and the
+// 404 couldn't tell who's signed in or offer them the way back.
+Route::domain(Dashboard::host())->group(function () {
+    Route::match(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], '{missing}', fn () => abort(404))->where('missing', '.*')->fallback();
+});

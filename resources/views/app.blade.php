@@ -1,13 +1,16 @@
 <!DOCTYPE html>
 @php($themeAppearance = preg_match('/--theme-appearance\s*:\s*(dark|light)\b/i', (string) ($page['props']['workspaceTheme']['css'] ?? ''), $themeMode) ? strtolower($themeMode[1]) : null)
-@php($dashNew = str_starts_with($page['component'] ?? '', 'workspace/') && data_get($page, 'props.auth.user.dashboard_design') === 'new')
+@php($dashNew = str_starts_with($page['component'] ?? '', 'workspace/') && data_get($page, 'props.auth.user.dashboard_design') !== null)
+@php($classic = \App\Support\ClassicDashboard::serve(auth()->user(), $page['component'] ?? ''))
 @php($mobileLayout = $dashNew && data_get($page, 'props.mobileLayout') === true)
-<html lang="{{ str_replace('_', '-', app()->getLocale()) }}" @class(['dark' => $themeAppearance !== null ? $themeAppearance === 'dark' : ($appearance ?? 'system') == 'dark', 'dash-new' => $dashNew, 'mobile-ui' => $mobileLayout]) @if ($themeAppearance) data-theme-appearance="{{ $themeAppearance }}" @endif>
+<html lang="{{ str_replace('_', '-', app()->getLocale()) }}" @class(['dark' => $themeAppearance !== null ? $themeAppearance === 'dark' : ($appearance ?? 'system') == 'dark', 'dash-new' => $dashNew || ($page['component'] ?? '') === 'install/Install', 'mobile-ui' => $mobileLayout]) @if ($themeAppearance) data-theme-appearance="{{ $themeAppearance }}" @endif>
     <head>
         <meta charset="utf-8">
         {{-- The phone layout draws under the notch and the home indicator and pads itself with the
-             safe-area insets, which iOS only reports with viewport-fit=cover. --}}
-        <meta name="viewport" content="width=device-width, initial-scale=1{{ $mobileLayout ? ', viewport-fit=cover' : '' }}">
+             safe-area insets, which iOS only reports with viewport-fit=cover. maximum-scale stops an
+             iPhone zooming in, and staying there, when you tap a field with small text. Safari still
+             lets people pinch to zoom with it; Android browsers don't, so they never get it. --}}
+        <meta name="viewport" content="width=device-width, initial-scale=1{{ $mobileLayout ? ', viewport-fit=cover' : '' }}{{ $mobileLayout && str_contains((string) request()->userAgent(), 'iPhone') ? ', maximum-scale=1' : '' }}">
         @if ($mobileLayout)
             {{-- Added to the Home Screen, it opens full screen like an app, under the system status bar. --}}
             <meta name="mobile-web-app-capable" content="yes">
@@ -15,10 +18,10 @@
             <meta name="apple-mobile-web-app-title" content="{{ config('app.name') }}">
             @php($groundMode = $themeAppearance ?? (in_array($appearance ?? 'system', ['light', 'dark'], true) ? $appearance : null))
             @if ($groundMode !== null)
-                <meta name="theme-color" content="{{ $groundMode === 'dark' ? '#0e0d14' : '#f4f4f8' }}">
+                <meta name="theme-color" content="{{ $groundMode === 'dark' ? ($classic ? '#0e0d14' : '#0b0b18') : ($classic ? '#f4f4f8' : '#f7f8fe') }}">
             @else
-                <meta name="theme-color" content="#f4f4f8" media="(prefers-color-scheme: light)">
-                <meta name="theme-color" content="#0e0d14" media="(prefers-color-scheme: dark)">
+                <meta name="theme-color" content="{{ $classic ? '#f4f4f8' : '#f7f8fe' }}" media="(prefers-color-scheme: light)">
+                <meta name="theme-color" content="{{ $classic ? '#0e0d14' : '#0b0b18' }}" media="(prefers-color-scheme: dark)">
             @endif
         @endif
         <meta name="csrf-token" content="{{ csrf_token() }}">
@@ -51,6 +54,7 @@
             {{-- The new dashboard's boot screen: painted before any script runs, shown only if
                  loading takes a moment, and faded out by app.ts once the page has mounted. --}}
             <style>
+@if ($classic)
                 #boot { position: fixed; inset: 0; z-index: 2147483000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; background: #f4f4f8; color: #14131e; opacity: 0; animation: boot-in 240ms ease-out 150ms forwards; transition: opacity 260ms ease; }
                 html.dark #boot { background: #0e0d14; color: #ededed; }
                 #boot.boot-done { opacity: 0 !important; animation: none; pointer-events: none; }
@@ -69,6 +73,14 @@
                 @keyframes boot-in { to { opacity: 1; } }
                 @keyframes boot-px { 0%, 70%, 100% { opacity: 0.14; } 25%, 45% { opacity: 1; } }
                 @media (prefers-reduced-motion: reduce) { #boot .boot-px i { animation: none; opacity: 0.7; } }
+@else
+                #boot { position: fixed; inset: 0; z-index: 2147483000; display: flex; align-items: center; justify-content: center; background: #f7f8fe; color: #14131e; opacity: 0; animation: boot-in 240ms ease-out 300ms forwards; transition: opacity 260ms ease; }
+                html.dark #boot { background: #0b0b18; color: #f7f8fe; }
+                #boot.boot-done { opacity: 0 !important; animation: none; pointer-events: none; }
+                #boot svg { height: 32px; }
+                #boot p { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+                @keyframes boot-in { to { opacity: 1; } }
+@endif
             </style>
         @endif
 
@@ -124,7 +136,7 @@
             @include('partials.favicons')
         @endif
 
-        @fonts(['instrument-sans', 'mona-sans', 'geist', 'geist-mono', 'cabin', 'inter', 'schibsted-grotesk'])
+        @fonts(['instrument-sans', 'mona-sans', 'geist', 'geist-mono', ...($classic ? [] : ['spline-sans', 'spline-sans-mono']), 'cabin', 'inter', 'schibsted-grotesk'])
 
         @if (($headTags = app(\App\Support\Extensions\Extensions::class)->headTags($page)) !== [])
             @foreach ($headTags as $headTag)
@@ -171,8 +183,12 @@
         @endif
         @if ($dashNew)
             <div id="boot" role="status" aria-live="polite">
-                {!! file_get_contents(resource_path('js/components/dash/assets/serveros-mark.svg')) !!}
-                <span class="boot-px" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+                @if ($classic)
+                    {!! file_get_contents(resource_path('js/components/dash/assets/serveros-mark.svg')) !!}
+                    <span class="boot-px" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+                @else
+                    {!! file_get_contents(resource_path('js/components/dash/assets/serveros-loader.svg')) !!}
+                @endif
                 <p>{{ __('Loading your workspace…') }}</p>
             </div>
             <script>setTimeout(function () { var boot = document.getElementById('boot'); if (boot) boot.remove(); }, 15000);</script>

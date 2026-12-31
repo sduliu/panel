@@ -12,6 +12,7 @@ use App\Http\Middleware\RequireWorkspaceGoogleSignIn;
 use App\Http\Middleware\RequireWorkspaceTwoFactor;
 use App\Http\Middleware\RunPackageWebMiddleware;
 use App\Jobs\SendNtfy;
+use App\Models\Machine;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\Extensions\Extensions;
@@ -450,4 +451,75 @@ test('two packages sharing a prop: the later one’s value, unless it lazily com
 
     $extensions->addSharedProps(fn (Request $request) => ['notice' => fn () => 'third']);
     expect($extensions->sharedPropsFor(Request::create('/'))['notice']())->toBe('third');
+});
+
+test('a page a package keeps for browsers doesn’t open in the app, and neither does the upgrade link to it', function () {
+    $workspace = Workspace::factory()->create(['onboarded_at' => now()]);
+    $extensions = app(Extensions::class);
+    $extensions->setUpgradeLink(new UpgradeLink(label: 'Billing', route: 'workspace.activity.index'));
+    $extensions->browserOnly(['workspace.activity.*', 'workspace.settings.update'], 'You can’t do that in the app.');
+    $page = route('workspace.activity.index', ['workspace' => $workspace->slug]);
+    $home = $workspace->url();
+
+    $this->actingAs($workspace->owner)->get($page)->assertInertia(fn (Assert $p) => $p->component('workspace/Activity'));
+    $this->get($home)->assertInertia(fn (Assert $p) => $p->where('upgrade.label', 'Billing'));
+
+    $this->withHeader('User-Agent', 'Mozilla/5.0 (iPhone) ServerOSApp/1.0.0');
+    $this->get($page)->assertInertia(fn (Assert $p) => $p->component('auth/BrowserOnly')->where('message', 'You can’t do that in the app.'));
+    $this->get($home)->assertInertia(fn (Assert $p) => $p->where('upgrade', null));
+    $this->patch(route('workspace.settings.update', ['workspace' => $workspace->slug]), ['name' => 'Changed'])->assertStatus(303);
+    $this->getJson($page)->assertStatus(403)->assertJson(['message' => 'You can’t do that in the app.']);
+    expect($workspace->fresh()->name)->not->toBe('Changed');
+});
+
+test('connecting another service from the app stays on the page and says where to do it', function () {
+    $workspace = Workspace::factory()->create(['onboarded_at' => now()]);
+    $from = route('workspace.machines.index', ['workspace' => $workspace->slug]);
+
+    $this->actingAs($workspace->owner)->withHeader('User-Agent', 'Mozilla/5.0 (iPhone) ServerOSApp/1.0.0');
+    foreach ([route('social.connect', ['provider' => 'google']), route('workspace.github.connect', ['workspace' => $workspace->slug])] as $connect) {
+        $this->from($from)->get($connect)->assertRedirect($from);
+        $this->get($from)->assertInertia(fn (Assert $page) => $page->hasFlash('toast.message', 'You can’t connect this in the app yet. Use a browser on your computer.'));
+    }
+});
+
+test('a machine on a server a package rents out is only removed by someone told the server goes too', function () {
+    $workspace = Workspace::factory()->create(['onboarded_at' => now()]);
+    [$rented, $own] = Machine::factory()->for($workspace)->count(2)->create();
+    app(Extensions::class)->addRentedCheck(fn (Machine $machine): bool => $machine->is($rented), fn (): array => []);
+    $url = fn (Machine $machine, string $page = 'destroy'): string => route('workspace.machines.'.$page, ['workspace' => $workspace->slug, 'machine' => $machine->id]);
+
+    $this->actingAs($workspace->owner)->get($url($rented, 'settings'))->assertInertia(fn (Assert $page) => $page->where('rented', true));
+    $this->get($url($own, 'settings'))->assertInertia(fn (Assert $page) => $page->where('rented', false));
+
+    $this->from($url($rented, 'settings'))->delete($url($rented))->assertRedirect($url($rented, 'settings'));
+    expect($rented->fresh())->not->toBeNull();
+
+    $this->delete($url($rented), ['server' => true])->assertRedirect();
+    $this->delete($url($own))->assertRedirect();
+    expect($rented->fresh())->toBeNull()->and($own->fresh())->toBeNull();
+});
+
+test('a workspace, and its owner’s account, wait for the servers it rents to be deleted', function () {
+    $workspace = Workspace::factory()->create(['onboarded_at' => now()]);
+    $renting = true;
+    app(Extensions::class)->addRentedCheck(fn (): bool => false, function (Workspace $asked) use ($workspace, &$renting): array {
+        return $renting && $asked->is($workspace) ? ['web-1', 'web-2'] : [];
+    });
+    $settings = route('workspace.settings.general', $workspace->slug);
+    $says = 'You still rent servers here: web-1, web-2. Delete them first.';
+
+    $this->actingAs($workspace->owner)->get($settings)
+        ->assertInertia(fn (Assert $page) => $page->where('rentedServers', ['web-1', 'web-2']));
+    $this->get(route('workspace.settings.profile', $workspace->slug))
+        ->assertInertia(fn (Assert $page) => $page->where('deleteAccount.rented', ['web-1', 'web-2']));
+    $this->from($settings)->delete(route('workspace.settings.destroy', $workspace->slug), ['confirmation' => $workspace->slug])
+        ->assertSessionHasErrors(['confirmation' => $says]);
+    $this->delete(route('profile.destroy'), ['password' => 'password', 'confirmation' => $workspace->owner->email])
+        ->assertSessionHasErrors(['account' => $says]);
+    expect($workspace->fresh())->not->toBeNull()->and($workspace->owner->fresh())->not->toBeNull();
+
+    $renting = false;
+    $this->delete(route('workspace.settings.destroy', $workspace->slug), ['confirmation' => $workspace->slug])->assertSessionHasNoErrors();
+    expect($workspace->fresh())->toBeNull();
 });

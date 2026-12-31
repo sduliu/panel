@@ -24,8 +24,8 @@
 # that's moved upstream can't change what gets built. Dependabot raises a
 # pull request when a tag moves (.github/dependabot.yml).
 
-FROM composer:2@sha256:5b2137f112f939a92788ceb5e55f54859d9dbf467a44037cf7760bdda949f365 AS composer
-FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node
+FROM composer:2@sha256:e9b7acaf51666397cca0df2e570b7e1bf01a3bb8154737244025b6e215baaa0e AS composer
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS node
 
 # The gateway (serveros-gateway) from the daemon's public repository, at
 # the release tag the panel is tested with, which must still be the commit
@@ -41,6 +41,16 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked -p serveros-gateway \
     && cp target/release/serveros-gateway /usr/local/bin/serveros-gateway
 
+# The classic dashboard, for people who chose it in Settings › Appearance: a
+# finished build that doesn't change (CLASSIC.md on the classic-dashboard
+# branch). It goes on 31 March 2027.
+FROM composer AS classic
+ARG CLASSIC_COMMIT=e381f6ae8dda85f80e371b2801786425eae595e4
+RUN git init -q /classic \
+    && git -C /classic fetch -q --depth 1 https://github.com/serveroshq/panel.git "${CLASSIC_COMMIT}" \
+    && git -C /classic checkout -q FETCH_HEAD \
+    && test -f /classic/build-classic/manifest.json
+
 # PHP with the extensions the panel uses. phpredis is pinned so a new
 # release can't break the build: for hours after 6.4.0 came out, PECL
 # still named 6.3.0 as stable and install-php-extensions gave 6.4.0 the
@@ -48,7 +58,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM dunglas/frankenphp:1-php8.4-bookworm@sha256:21ea814d9cbe65d779bc3f5275af30a5bee498e26fa0b40541189ca249cadab0 AS php
 RUN install-php-extensions bcmath exif gd intl opcache pcntl pdo_pgsql redis-6.3.0 sockets zip \
     && apt-get update \
-    && apt-get install -y --no-install-recommends git openssh-client ca-certificates curl libcap2-bin \
+    && apt-get install -y --no-install-recommends git openssh-client ca-certificates curl libcap2-bin tini \
     && rm -rf /var/lib/apt/lists/*
 
 # Composer and Node build the app: vendor/ and public/build.
@@ -106,6 +116,7 @@ FROM php AS panel
 ARG SERVEROS_VERSION=dev
 COPY --from=gateway /usr/local/bin/serveros-gateway /usr/local/bin/serveros-gateway
 COPY --from=build /app /app
+COPY --from=classic /classic/build-classic /app/public/build-classic
 COPY docker/self-hosted/Caddyfile /etc/caddy/Caddyfile
 COPY docker/self-hosted/php.ini /usr/local/etc/php/conf.d/zz-serveros.ini
 COPY docker/self-hosted/entrypoint.sh /usr/local/bin/serveros-entrypoint

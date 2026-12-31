@@ -47,7 +47,7 @@ const href = computed(
 
 <template>
     <div
-        class="relative w-full px-4 py-2.5 text-left text-[13px]/4 transition-colors hover:bg-(--ds-row-hover)"
+        class="relative w-full px-4 py-2.5 text-left text-[13px]/4 transition-colors hover:bg-surface-hover"
         :class="
             machineName === undefined
                 ? serviceColumns
@@ -129,7 +129,10 @@ const href = computed(
                 <span class="truncate text-xs text-(--ds-text-muted)">
                     <template v-if="service.label"
                         >{{ service.app ?? service.name }} · </template
-                    >{{ service.manager }} · {{ service.kind
+                    >{{
+                        [service.manager, service.kind]
+                            .filter(Boolean)
+                            .join(' · ')
                     }}<template v-if="service.confidence < 60">
                         {{ ' ' + $t('· tentative') }}</template
                     ><template v-if="service.hidden">

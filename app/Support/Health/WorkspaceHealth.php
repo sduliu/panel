@@ -99,6 +99,12 @@ class WorkspaceHealth
             array_push($issues, ...$found);
         }
 
+        foreach ($workspace->chartAlerts()->where('state', 'over')->where('paused', false)->get() as $alert) {
+            $issues[] = $this->issue("alert-{$alert->id}-over", self::WARNING, "{$alert->name} is {$alert->limit_side} its limit",
+                'You set this alert up on a chart. Open it to see what happened and when.',
+                "/monitors/alerts/{$alert->id}", 'Open alert', $alert->changed_at, null);
+        }
+
         array_push($issues, ...$this->backupIssues($machines, $recentBackups));
 
         $rank = [self::CRITICAL => 0, self::WARNING => 1, self::NOTICE => 2];
@@ -307,24 +313,28 @@ class WorkspaceHealth
                 continue;
             }
 
-            if ($machine->backup_schedule !== 'off') {
-                $hours = $machine->backup_schedule === 'weekly' ? 24 * 8 : 36;
-                $reference = $machine->last_backup_at ?? $machine->created_at;
-                if ($reference !== null && $reference->lt(now()->subHours($hours))) {
-                    $issues[] = $this->issue("backup-{$machine->id}-overdue", self::WARNING,
-                        "{$machine->name} hasn’t been backed up ".($machine->last_backup_at ? 'since '.$machine->last_backup_at->diffForHumans() : 'yet'),
-                        "It’s set to back up {$machine->backup_schedule}, but no backup has finished. The machine may be offline, or the destination unreachable.",
-                        '/backups', 'Open backups', null, $machine);
-                }
+            if (BackupWatcher::isLate($machine)) {
+                $issues[] = $this->issue("backup-{$machine->id}-overdue", self::WARNING, BackupWatcher::lateTitle($machine),
+                    "It’s set to back up {$machine->backup_schedule}, but no backup has finished. ".app(BackupWatcher::class)->why($machine),
+                    '/backups', 'Open backups', null, $machine);
 
                 continue;
             }
 
-            if ($machine->environment === MachineEnvironment::Production && $machine->backupableServices() !== []) {
-                $issues[] = $this->issue("backup-{$machine->id}-off", self::NOTICE,
+            if (BackupWatcher::isOff($machine)) {
+                $issues[] = $this->issue("backup-{$machine->id}-off", BackupWatcher::holdsDatabase($machine) ? self::WARNING : self::NOTICE,
                     "{$machine->name} isn’t backed up",
-                    'It runs production services with nothing to restore from if the disk fails or someone deletes the wrong thing. Choose a destination and a schedule; it takes a minute.',
-                    '/backups', 'Set up backups', null, $machine);
+                    'It runs '.BackupWatcher::holds($machine).', with nothing to restore from if the disk fails or someone deletes the wrong thing. Choose a destination and a schedule; it takes a minute.',
+                    '/backups', 'Turn on backups', null, $machine);
+
+                continue;
+            }
+
+            if (($found = BackupWatcher::unmanagedDatabase($machine)) !== null) {
+                $issues[] = $this->issue("backup-{$machine->id}-unmanaged", self::NOTICE,
+                    "{$found['name']} on {$machine->name} isn’t backed up",
+                    'ServerOS found this database but doesn’t manage it, so backups leave it out. Adopt it, which changes nothing about how it runs, and it’s included.',
+                    "/machines/{$machine->id}/services/".rawurlencode($found['key']), 'Open it', null, $machine);
             }
         }
 

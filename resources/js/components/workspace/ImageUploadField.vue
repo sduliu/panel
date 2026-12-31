@@ -10,6 +10,8 @@ type Props = {
     field: string;
     label: string;
     imageUrl: string | null;
+    /** The image is only a stand-in, so there is nothing to replace or remove yet. */
+    standIn?: boolean;
     fallback: string;
     uploadUrl: string;
     removeUrl: string;
@@ -24,6 +26,7 @@ type Props = {
 
 const props = withDefaults(defineProps<Props>(), {
     shape: 'square',
+    standIn: false,
     disabled: false,
     hideLabel: false,
     maxSize: '5 MB',
@@ -95,7 +98,7 @@ function remove(): void {
             </div>
 
             <div v-if="!disabled" class="flex flex-col gap-2">
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                     <label
                         :class="[
                             appButtonClasses('secondary', 'xs'),
@@ -103,7 +106,9 @@ function remove(): void {
                         ]"
                     >
                         <Spinner v-if="uploading" />
-                        {{ imageUrl ? $t('Replace') : $t('Upload') }}
+                        {{
+                            imageUrl && !standIn ? $t('Replace') : $t('Upload')
+                        }}
                         <input
                             ref="fileInput"
                             type="file"
@@ -114,8 +119,9 @@ function remove(): void {
                             @change="upload"
                         />
                     </label>
+                    <slot name="actions" />
                     <AppButton
-                        v-if="imageUrl"
+                        v-if="imageUrl && !standIn"
                         variant="danger"
                         size="xs"
                         @click="remove"

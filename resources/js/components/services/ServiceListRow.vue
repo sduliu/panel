@@ -11,9 +11,12 @@ import type { WorkspaceService } from '@/components/machines/serviceFilters';
 import { isManaged } from '@/components/machines/serviceFormat';
 import UsageMeter from '@/components/machines/UsageMeter.vue';
 import { bytesLabel } from '@/components/machines/machineFormat';
+import { backgroundName } from '@/components/services/backgroundServices';
 import {
+    about,
     cpuOf,
     displayName,
+    lastStatus,
     logoName,
     memoryOf,
     portsLabel,
@@ -29,6 +32,8 @@ import {
     DropdownMenuItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import IconTip from '@/components/workspace/IconTip.vue';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 
 const {
     service,
@@ -37,6 +42,9 @@ const {
     guide = null,
     canManage = false,
     adopting = false,
+    showMachine = true,
+    showUsage = true,
+    background = false,
 } = defineProps<{
     service: WorkspaceService;
     machine: ListMachine | undefined;
@@ -44,6 +52,12 @@ const {
     guide?: 'middle' | 'last' | null;
     canManage?: boolean;
     adopting?: boolean;
+    /** Off when the rows already sit under their machine. */
+    showMachine?: boolean;
+    /** Off when no machine is online, so there is nothing to put there. */
+    showUsage?: boolean;
+    /** One of the system's own services. */
+    background?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -52,9 +66,14 @@ const emit = defineEmits<{
     hide: [hidden: boolean];
 }>();
 
+const { isNew } = useDashboardDesign();
+
 const offline = computed(() => machine?.connection === 'offline');
 const managed = computed(() => isManaged(service));
-const name = computed(() => displayName(service, guide !== null));
+const name = computed(() =>
+    background ? backgroundName(service) : displayName(service, guide !== null),
+);
+const kind = computed(() => about(service));
 const status = computed(() => serviceStatus(service, offline.value));
 const cpu = computed(() => (offline.value ? null : cpuOf([service.stat])));
 const memory = computed(() =>
@@ -63,7 +82,9 @@ const memory = computed(() =>
         : memoryOf([service.stat], machine?.memoryBytes ?? null),
 );
 const ports = computed(() => portsLabel(service.ports, 3));
-const quiet = computed(() => offline.value || !!service.hidden);
+const quiet = computed(
+    () => (offline.value && !isNew.value) || !!service.hidden,
+);
 </script>
 
 <template>
@@ -72,7 +93,7 @@ const quiet = computed(() => offline.value || !!service.hidden);
             <TreeGuide v-if="guide" :kind="guide" />
             <span
                 class="flex min-w-0 items-center gap-2"
-                :class="{ 'pl-[53px]': guide }"
+                :class="guide && (isNew ? 'pl-8' : 'pl-[53px]')"
             >
                 <BrandLogo
                     :name="logoName(service)"
@@ -96,12 +117,26 @@ const quiet = computed(() => offline.value || !!service.hidden);
                             :website="service.website"
                         />
                         <span
-                            v-if="!managed"
-                            class="flex h-[18px] shrink-0 items-center rounded-[9px] border-[0.5px] border-edge-strong bg-surface-badge px-1.5 text-[11px]/3.5 font-medium text-fg-secondary dark:border-[#383838]"
+                            v-if="!managed && !isNew"
+                            class="flex h-[18px] shrink-0 items-center rounded-[9px] border-[0.5px] border-edge-strong bg-surface-badge px-1.5 text-[11px]/3.5 font-medium text-fg-secondary dark:border-(color:--dark-38)"
                             >{{ $t('Found') }}</span
                         >
                     </span>
                     <span
+                        v-if="isNew"
+                        class="truncate text-fg-tertiary"
+                        :class="
+                            kind.code
+                                ? 'font-ui-mono text-[11px]/4'
+                                : 'text-[12px]/4'
+                        "
+                        >{{ kind.text
+                        }}<template v-if="service.hidden">{{
+                            ' · ' + $t('hidden')
+                        }}</template></span
+                    >
+                    <span
+                        v-else
                         class="truncate font-ui-mono text-[11px]/3.5 text-fg-faint"
                         >{{ subtitle(service, offline) }}</span
                     >
@@ -151,28 +186,35 @@ const quiet = computed(() => offline.value || !!service.hidden);
             </span>
         </DashTd>
         <DashTd :height="51.5">
-            <span class="size-1.5 shrink-0 rounded-full" :class="status.dot" />
-            <span class="tracking-[-0.005em]" :class="status.tone"
+            <span
+                v-if="!isNew"
+                class="size-1.5 shrink-0 rounded-full"
+                :class="status.dot"
+            />
+            <span v-if="isNew && offline" class="text-fg-tertiary">{{
+                lastStatus(service)
+            }}</span>
+            <span v-else class="tracking-[-0.005em]" :class="status.tone"
                 >{{ status.label
                 }}<span v-if="status.extra" class="text-fg-muted">{{
                     ' ' + status.extra
                 }}</span></span
             >
         </DashTd>
-        <DashTd :height="51.5">
+        <DashTd v-if="showMachine" :height="51.5">
             <span
                 class="truncate tracking-[-0.005em]"
                 :class="{ 'text-fg-muted': offline }"
                 >{{ service.machine.name }}</span
             >
         </DashTd>
-        <DashTd :height="51.5">
+        <DashTd v-if="showUsage" :height="51.5">
             <UsageMeter v-if="cpu !== null" :percent="cpu" class="gap-2!"
                 ><span class="text-fg-primary">{{ cpu }}%</span></UsageMeter
             >
             <span v-else class="text-fg-faint">–</span>
         </DashTd>
-        <DashTd :height="51.5">
+        <DashTd v-if="showUsage" :height="51.5">
             <UsageMeter v-if="memory" :percent="memory.percent" class="gap-2!"
                 ><span class="text-fg-primary">{{
                     bytesLabel(memory.used)
@@ -194,13 +236,23 @@ const quiet = computed(() => offline.value || !!service.hidden);
         </DashTd>
         <DashTd :height="51.5" class="border-r-0!">
             <span class="ml-auto flex items-center">
-                <DashButton
-                    v-if="!managed && canManage && !offline"
-                    size="sm"
-                    :label="$t('Adopt')"
-                    :loading="adopting"
-                    @click.stop="emit('adopt')"
-                />
+                <IconTip
+                    v-if="!managed && canManage && !offline && !background"
+                    :label="$t('ServerOS found this running')"
+                    :hint="
+                        $t('Adopt it to start, stop and restart it from here.')
+                    "
+                    :disabled="!isNew"
+                >
+                    <span @click.stop>
+                        <DashButton
+                            size="sm"
+                            :label="$t('Adopt')"
+                            :loading="adopting"
+                            @click="emit('adopt')"
+                        />
+                    </span>
+                </IconTip>
                 <FilledIcon
                     v-else
                     name="chevron-right"

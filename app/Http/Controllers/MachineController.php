@@ -16,6 +16,7 @@ use App\Support\Admin\Impersonation;
 use App\Support\Audit\AuditContext;
 use App\Support\Audit\Audited;
 use App\Support\ConsoleLock;
+use App\Support\Extensions\Extensions;
 use App\Support\Files\FileJobs;
 use App\Support\Firewall;
 use App\Support\Health\WorkspaceHealth;
@@ -151,7 +152,7 @@ class MachineController extends Controller
     {
         $jobs = DaemonJob::query()
             ->where('machine_id', $machine->id)
-            ->whereNotIn('kind', ['discover', 'database_query', ...FileJobs::KINDS])
+            ->whereNotIn('kind', ['discover', ...DaemonJob::PRIVATE_KINDS])
             ->latest()
             ->limit(20)
             ->get([
@@ -234,7 +235,7 @@ class MachineController extends Controller
     }
 
     #[Audited]
-    public function destroy(Workspace $workspace, Machine $machine): RedirectResponse
+    public function destroy(Request $request, Workspace $workspace, Machine $machine, Extensions $extensions): RedirectResponse
     {
         abort_unless($machine->workspace_id === $workspace->id, 404);
         Gate::authorize('manageMachines', $workspace);
@@ -246,10 +247,19 @@ class MachineController extends Controller
         }
 
         $name = $machine->name;
+        $rented = $extensions->isRented($machine);
+        // The dialog that warns about the server says so. The classic dashboard's promises it keeps running.
+        if ($rented && ! $request->boolean('server')) {
+            AuditContext::nothingChanged();
+            Inertia::flash('toast', ['type' => 'error', 'message' => __(':name runs on a server you rent here. Delete that server instead: it goes for good, with everything on it.', ['name' => $name])]);
+
+            return back();
+        }
+
         Activity::record($workspace, 'machine.remove', $name);
         $machine->delete();
 
-        Inertia::flash('toast', ['type' => 'success', 'message' => "Removed {$name}."]);
+        Inertia::flash('toast', ['type' => 'success', 'message' => $rented ? __('Deleted :name and its server.', ['name' => $name]) : "Removed {$name}."]);
 
         return to_route('workspace.machines.index', $workspace->slug);
     }

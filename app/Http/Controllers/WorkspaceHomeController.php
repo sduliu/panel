@@ -7,25 +7,28 @@ use App\Models\Activity;
 use App\Models\AgentFix;
 use App\Models\Backup;
 use App\Models\BackupDestination;
-use App\Models\DaemonJob;
 use App\Models\IntegrationIncident;
 use App\Models\Machine;
 use App\Models\MachinePackageUpdate;
 use App\Models\MachineVulnerability;
 use App\Models\Monitor;
+use App\Models\Project;
+use App\Models\ProjectNode;
 use App\Models\Vulnerability;
 use App\Models\WorkflowRun;
 use App\Models\Workspace;
 use App\Support\Audit\AuditContext;
 use App\Support\Audit\Audited;
-use App\Support\Deploys\AppDeploys;
 use App\Support\Deploys\AppReleases;
+use App\Support\Deploys\RecentDeploys;
 use App\Support\Deploys\ServiceLabels;
 use App\Support\Edition;
 use App\Support\Extensions\Extensions;
 use App\Support\Health\WorkspaceHealth;
 use App\Support\Licensing\SupportAsk;
-use App\Support\Projects\Placement;
+use App\Support\Mobile\NativeApp;
+use App\Support\Projects\ProjectFacts;
+use App\Support\Projects\ProjectIcons;
 use App\Support\Updates\PanelUpdates;
 use App\Support\Workflows\AgentRuns;
 use Carbon\CarbonImmutable;
@@ -41,7 +44,7 @@ use Inertia\Response;
 /**
  * @phpstan-type HomeIssue array{id: string, severity: string, title: string, detail: string, brief: string, href: string, action: string, since: string|null, machineId: int|null, ask: string|null, dismissible: bool, linked?: array{key: string, url: string}|null}
  * @phpstan-type InfraService array{key: string, name: string, logo: string, icon: string|null}
- * @phpstan-type InfraMachine array{id: int, name: string, provider: string|null, region: string|null, environment: string, connection: string, cpu: int|null, memory: int|null, disk: int|null, services: list<InfraService>, total: int, running: int, failing: int, securityUpdates: int, lastBackupAt: string|null}
+ * @phpstan-type InfraMachine array{id: int, name: string, provider: string|null, region: string|null, environment: string, connection: string, cpu: int|null, memory: int|null, disk: int|null, services: list<InfraService>, total: int, running: int, failing: int, securityUpdates: int, updatesChecked: bool, lastBackupAt: string|null}
  * @phpstan-type Security array{package: string|null, severity: string|null, cves: int, exploited: int, machines: list<array{id: int, name: string}>, affected: int, critical: int, high: int, updates: int, checkedAt: string|null}
  */
 class WorkspaceHomeController extends Controller
@@ -61,9 +64,13 @@ class WorkspaceHomeController extends Controller
 
     private const int INFRA_SERVICES = 6;
 
+    /** Projects on the new dashboard's Home; the rest are on the Projects page. */
+    private const int PROJECTS = 6;
+
     public function __invoke(Request $request, Workspace $workspace, WorkspaceHealth $health): Response|RedirectResponse
     {
-        if ($workspace->onboarded_at === null && $workspace->owner_id === $request->user()->id) {
+        // The welcome steps are for a browser. In the app they wait, and Home's setup guide says what's next.
+        if ($workspace->onboarded_at === null && $workspace->owner_id === $request->user()->id && ! NativeApp::is($request)) {
             return to_route('workspace.welcome.show', ['workspace' => $workspace->slug]);
         }
 
@@ -132,79 +139,17 @@ class WorkspaceHomeController extends Controller
             'workspace' => $workspace->toPageProps($machines->count()),
             'overview' => fn () => $this->overview($machines, $monitorsOf(), $issuesOf()),
             'issues' => $issuesOf,
-            'recentDeploys' => fn () => $this->recentDeploys($machines),
+            'recentDeploys' => fn () => RecentDeploys::of($machines),
             'busiest' => fn () => $this->busiest($machines),
-            // The new dashboard opens on everything you run: each machine and the services on it.
-            'infra' => fn () => $request->user()->dashboard_design === 'new' ? $this->infra($machines) : null,
+            // The new dashboard opens on everything you run: the projects, then each machine and the services on it.
+            'projects' => fn () => $request->user()->dashboard_design !== null ? $this->projects($workspace) : null,
+            'infra' => fn () => $request->user()->dashboard_design !== null ? $this->infra($machines) : null,
             'security' => $securityOf,
             'backups' => fn () => $this->backups($machines, $recentBackupsOf()),
             'panelUpdate' => Edition::installAdmin($request->user(), $workspace) ? PanelUpdates::notice() : null,
             'supportAsk' => SupportAsk::for($workspace, $request->user(), $machines->count()),
             ...app(Extensions::class)->pagePropsFor('workspace/Home', $request, $workspace),
         ]);
-    }
-
-    /**
-     * @param  Collection<int, Machine>  $machines
-     * @return list<array<string, mixed>>
-     */
-    private function recentDeploys(Collection $machines): array
-    {
-        if ($machines->isEmpty()) {
-            return [];
-        }
-
-        $byId = $machines->keyBy('id');
-
-        $jobs = DaemonJob::query()
-            ->whereIn('machine_id', $machines->modelKeys())
-            ->whereIn('kind', DaemonJob::LONG_KINDS)
-            ->whereNotNull('service')
-            ->with('user:id,name')
-            ->latest()
-            ->orderByDesc('id')
-            ->limit(5)
-            ->get(['id', 'machine_id', 'user_id', 'impersonation_session_id', 'kind', 'service', 'state', 'held', 'phase', 'progress', 'trigger', 'command', 'created_at', 'updated_at']);
-
-        // Check the same specs as the Deploys tab, in one query for up to five apps.
-        $candidates = null;
-        foreach ($jobs->unique(fn (DaemonJob $job) => [$job->machine_id, $job->service]) as $job) {
-            $query = AppDeploys::currentCandidates($byId[$job->machine_id], (string) $job->service)
-                ->select(['machine_id', 'service', 'command']);
-            $candidates = $candidates === null ? $query : $candidates->unionAll($query);
-        }
-
-        $apps = [];
-        foreach ($candidates?->get() ?? [] as $candidate) {
-            if (AppDeploys::isApp($candidate->command['job'] ?? null)) {
-                $apps[$candidate->machine_id][$candidate->service] = true;
-            }
-        }
-
-        return array_values($jobs->map(function (DaemonJob $job) use ($byId, $apps): array {
-            $machine = $byId[$job->machine_id];
-            $app = (string) $job->service;
-            $serviceKey = null;
-            if (isset($apps[$machine->id][$app])) {
-                $container = AppReleases::find($machine, $app) ?? Placement::containers($machine, $app)[0] ?? null;
-                $serviceKey = $container === null ? "app:{$app}" : AppReleases::routeKey($machine, $container);
-            }
-
-            return [
-                'id' => $job->id,
-                'name' => $machine->service_labels['app:'.$job->service] ?? $job->service,
-                'machine' => $machine->name,
-                'kind' => $job->kind,
-                'state' => $job->isStale() ? 'stale' : $job->state,
-                'trigger' => AppDeploys::trigger($job),
-                'by' => $job->startedByName(),
-                'createdAt' => $job->created_at?->toIso8601String(),
-                'machineId' => $machine->id,
-                'serviceKey' => $serviceKey,
-                'phase' => $job->phase,
-                'progress' => $job->progress,
-            ];
-        })->all());
     }
 
     /**
@@ -226,7 +171,8 @@ class WorkspaceHomeController extends Controller
             'offline' => array_values($offline->map(fn (Machine $machine) => $machine->name)->all()),
             'connecting' => $connections->filter(fn (string $connection) => $connection === 'connecting')->count(),
             'services' => (int) $machines->sum('services_count'),
-            'running' => (int) $machines->sum(fn (Machine $machine) => count(array_filter(
+            // What ran on a machine that has gone quiet is from before: it isn't counted as running.
+            'running' => (int) $machines->reject(fn (Machine $machine) => $connections[$machine->id] === 'offline')->sum(fn (Machine $machine) => count(array_filter(
                 is_array($machine->inventory['services'] ?? null) ? $machine->inventory['services'] : [],
                 fn ($service) => is_array($service) && ($service['status'] ?? null) === 'running' && ! ServiceLabels::isHidden($machine, $service),
             ))),
@@ -256,6 +202,40 @@ class WorkspaceHomeController extends Controller
         }
 
         return $checks === 0 ? null : round($ok / $checks * 100, 3);
+    }
+
+    /**
+     * The newest projects as they are in their first environment (Production), the way the Projects page has them.
+     *
+     * @return array{list: list<array<string, mixed>>, more: int}
+     */
+    private function projects(Workspace $workspace): array
+    {
+        $projects = $workspace->projects()
+            ->with(['environments', 'nodes.machine'])
+            ->latest()
+            ->orderByDesc('id')
+            ->limit(self::PROJECTS)
+            ->get();
+        $facts = app(ProjectFacts::class);
+        $known = $facts->nodes($projects->flatMap(fn (Project $project) => $project->nodes)->values());
+
+        return [
+            'list' => array_values($projects->map(function (Project $project) use ($workspace, $facts, $known): array {
+                $first = $project->environments->first();
+                $nodes = $project->nodes
+                    ->filter(fn (ProjectNode $node) => $first === null || ($node->environment_id ?? $first->id) === $first->id)
+                    ->values();
+
+                return [
+                    'uid' => $project->uid,
+                    'name' => $project->name,
+                    'projectIcon' => ProjectIcons::url($project->setRelation('workspace', $workspace)),
+                    ...$facts->summary($nodes, $known),
+                ];
+            })->all()),
+            'more' => $projects->count() < self::PROJECTS ? 0 : max(0, $workspace->projects()->count() - self::PROJECTS),
+        ];
     }
 
     /**
@@ -305,6 +285,7 @@ class WorkspaceHomeController extends Controller
                 'running' => $services->where('status', 'running')->count(),
                 'failing' => $services->whereIn('status', ['failed', 'restarting'])->count(),
                 'securityUpdates' => (int) ($securityUpdates[$machine->id] ?? 0),
+                'updatesChecked' => $machine->updates_checked_at !== null,
                 'lastBackupAt' => $machine->last_backup_at?->toIso8601String(),
             ];
         });
@@ -586,22 +567,23 @@ class WorkspaceHomeController extends Controller
         $title = $cves === 1
             ? $this->t('1 :severity CVE in :package', ['severity' => $security['severity'], 'package' => $security['package']])
             : $this->t(':count :severity CVEs in :package', ['count' => $cves, 'severity' => $security['severity'], 'package' => $security['package']]);
-        $brief = trim(implode(' ', array_filter([
-            match (true) {
-                $security['exploited'] === 1 => $this->t('One is being exploited.'),
-                $security['exploited'] > 1 => $this->t(':count are being exploited.', ['count' => $security['exploited']]),
-                default => null,
-            },
-            $this->updatesWaiting($security['updates']),
-        ])));
+        $exploited = match (true) {
+            $security['exploited'] === 1 => $this->t('One is being exploited.'),
+            $security['exploited'] > 1 => $this->t(':count are being exploited.', ['count' => $security['exploited']]),
+            default => null,
+        };
+        $brief = trim($exploited.' '.$this->updatesWaiting($security['updates']));
+        $fix = $security['affected'] === 1 && isset($security['machines'][0])
+            ? $this->t('The fix is ready to install on :machine.', ['machine' => $security['machines'][0]['name']])
+            : $this->t('The fix is ready to install on :count machines.', ['count' => $security['affected']]);
 
         return [
             'id' => 'security-'.$security['package'],
             'severity' => WorkspaceHealth::WARNING,
             'title' => $title,
-            'detail' => $brief,
+            'detail' => trim($exploited.' '.$fix),
             'brief' => $brief,
-            'href' => route('workspace.updates.index', ['workspace' => $workspace->slug]),
+            'href' => route('workspace.updates.index', ['workspace' => $workspace->slug, 'package' => $security['package']]),
             'action' => $this->t('Review'),
             'since' => null,
             'machineId' => null,

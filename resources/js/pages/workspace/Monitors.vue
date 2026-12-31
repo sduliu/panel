@@ -10,6 +10,8 @@ import DashHeader from '@/components/dash/DashHeader.vue';
 import DashTable from '@/components/dash/DashTable.vue';
 import DashTd from '@/components/dash/DashTd.vue';
 import DashTh from '@/components/dash/DashTh.vue';
+import EmptyArt from '@/components/dash/EmptyArt.vue';
+import EmptyNote from '@/components/dash/EmptyNote.vue';
 import DashTr from '@/components/dash/DashTr.vue';
 import DashTray from '@/components/dash/DashTray.vue';
 import FilterPills from '@/components/dash/FilterPills.vue';
@@ -18,6 +20,7 @@ import SearchWell from '@/components/dash/SearchWell.vue';
 import StatusBadge from '@/components/dash/StatusBadge.vue';
 import type { DashStatus } from '@/components/dash/StatusBadge.vue';
 import ToolbarButton from '@/components/dash/ToolbarButton.vue';
+import GuideButton from '@/components/docs/GuideButton.vue';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
 import AlertsDialog from '@/components/monitors/AlertsDialog.vue';
 import MonitorDialog from '@/components/monitors/MonitorDialog.vue';
@@ -159,6 +162,12 @@ const machineLabel = computed(
         monitorMachines.value.find((m) => m.id === machineFilter.value)?.name ??
         trans('All machines'),
 );
+
+function clearFilters(): void {
+    filter.value = 'all';
+    search.value = '';
+    machineFilter.value = null;
+}
 
 const shown = computed(() => {
     const needle = search.value.trim().toLowerCase();
@@ -515,10 +524,17 @@ onBeforeUnmount(() => {
 <template>
     <Head :title="$t('Monitors')" />
 
-    <DashHeader :crumbs="[{ label: $t('Monitors') }]">
+    <DashHeader
+        :crumbs="[{ label: $t('Monitors') }]"
+        :guide="
+            tab === 'incidents'
+                ? '/guides/monitors#incidents-and-uptime'
+                : undefined
+        "
+    >
         <template v-if="canManage" #actions>
             <DashButton
-                :label="$t('Alerts')"
+                :label="$t('Alert settings')"
                 :title="
                     alertChannels
                         ? $t('Alerts go to :channels', {
@@ -547,12 +563,7 @@ onBeforeUnmount(() => {
                 v-if="monitors.length === 0"
                 class="flex flex-1 flex-col items-center justify-center px-6 py-20 text-center"
             >
-                <span
-                    class="flex size-10 items-center justify-center rounded-[10px] border-[0.5px] border-edge-control bg-surface-raised text-fg-tertiary shadow-tile"
-                    aria-hidden="true"
-                >
-                    <FilledIcon name="monitors-fill" :size="20" />
-                </span>
+                <EmptyArt chip="monitors-fill" />
                 <h2
                     class="mt-4 text-[15px]/6 font-medium tracking-[-0.01em] text-fg-primary"
                 >
@@ -566,18 +577,21 @@ onBeforeUnmount(() => {
                         )
                     }}
                 </p>
-                <DashButton
-                    v-if="canManage && limit > 0"
-                    class="mt-5"
-                    variant="primary"
-                    :icon="Plus"
-                    :label="$t('New monitor')"
-                    @click="creating = true"
-                />
-                <p
-                    v-else-if="limit === 0"
-                    class="mt-4 text-[13px]/5 text-fg-muted"
-                >
+                <div class="mt-5 flex flex-wrap justify-center gap-2">
+                    <DashButton
+                        v-if="canManage && limit > 0"
+                        variant="primary"
+                        :icon="Plus"
+                        :label="$t('New monitor')"
+                        @click="creating = true"
+                    />
+                    <GuideButton
+                        to="/guides/monitors#kinds-of-monitor"
+                        :label="$t('What can I watch?')"
+                        size="md"
+                    />
+                </div>
+                <p v-if="limit === 0" class="mt-4 text-[13px]/5 text-fg-muted">
                     {{ $t('Set up billing to add monitors.') }}
                 </p>
             </div>
@@ -696,6 +710,8 @@ onBeforeUnmount(() => {
                     <DashTray
                         icon="monitors-fill"
                         :title="$t('Status page')"
+                        guide="/guides/status-pages#the-fleet-page"
+                        :guide-label="$t('What’s this?')"
                         panel-class="gap-2.5 px-[18px] py-3"
                     >
                         <template
@@ -1090,7 +1106,7 @@ onBeforeUnmount(() => {
                                     </template>
                                     <DropdownMenuSeparator />
                                     <DropdownMenuItem
-                                        class="text-status-down focus:text-status-down"
+                                        variant="destructive"
                                         @select="removing = monitor"
                                     >
                                         {{ $t('Delete monitor') }}
@@ -1100,12 +1116,12 @@ onBeforeUnmount(() => {
                         </DashTd>
                     </DashTr>
                 </DashTable>
-                <p
+                <EmptyNote
                     v-if="shown.length === 0"
-                    class="px-5 py-10 text-center text-[13px]/5 text-fg-muted"
-                >
-                    {{ $t('Nothing matches.') }}
-                </p>
+                    :title="$t('Nothing matches.')"
+                    clearable
+                    @clear="clearFilters"
+                />
             </template>
         </template>
 

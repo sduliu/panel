@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { trans } from 'laravel-vue-i18n';
 import { Head, router, usePage } from '@inertiajs/vue3';
-import { ArrowRight, Check, Plus } from '@lucide/vue';
+import { Check, Plus } from '@lucide/vue';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import GuideButton from '@/components/docs/GuideButton.vue';
 import BackupDestinationDialog from '@/components/workspace/BackupDestinationDialog.vue';
 import BackupMachinesTable from '@/components/backups/BackupMachinesTable.vue';
 import BackupsCards from '@/components/backups/BackupsCards.vue';
+import BackupsOff from '@/components/backups/BackupsOff.vue';
 import DestinationsTable from '@/components/backups/DestinationsTable.vue';
 import HistoryTable from '@/components/backups/HistoryTable.vue';
 import {
@@ -29,6 +31,7 @@ import DashHeader from '@/components/dash/DashHeader.vue';
 import DashTab from '@/components/dash/DashTab.vue';
 import DashTabs from '@/components/dash/DashTabs.vue';
 import EmptyArt from '@/components/dash/EmptyArt.vue';
+import EmptyNote from '@/components/dash/EmptyNote.vue';
 import FilterPills from '@/components/dash/FilterPills.vue';
 import SearchWell from '@/components/dash/SearchWell.vue';
 import ToolbarButton from '@/components/dash/ToolbarButton.vue';
@@ -52,6 +55,7 @@ import { Input } from '@/components/ui/input';
 import ConnectMachineButton from '@/components/workspace/ConnectMachineButton.vue';
 import { usePathTab } from '@/composables/usePathTab';
 import { useWhenVisible } from '@/composables/useWhenVisible';
+import type { Guide } from '@/lib/guides';
 import { toast } from '@/lib/toast';
 import { onWorkspace, workspacePath } from '@/lib/workspaceRoute';
 import backupsRoutes from '@/routes/workspace/backups';
@@ -83,6 +87,10 @@ const tab = usePathTab(
     ['machines', 'destinations', 'history'] as const,
     'machines',
 );
+const tabGuides: Partial<Record<typeof tab.value, Guide>> = {
+    destinations: '/guides/backups#1-add-a-destination',
+    history: '/guides/backups#history',
+};
 
 const tabs = computed(() => [
     {
@@ -107,8 +115,19 @@ const filter = ref<Filter>('all');
 const destinationFilter = ref<number | null>(null);
 const selected = ref<number[]>([]);
 
+function clearFilters(): void {
+    filter.value = 'all';
+    search.value = '';
+    destinationFilter.value = null;
+}
+
 const isCovered = (m: BackupMachine) =>
     m.destinationId !== null && m.schedule !== 'off';
+
+// It holds something to back up and nothing copies it anywhere.
+const off = computed(() =>
+    props.machines.filter((m) => m.schedule === 'off' && m.services > 0),
+);
 
 const tests: Record<Filter, (m: BackupMachine) => boolean> = {
     all: () => true,
@@ -172,15 +191,67 @@ const coveredLine = computed(() =>
     }),
 );
 
-const saving = ref<number | null>(null);
+type MachineChange = {
+    destinationId?: number | null;
+    schedule?: Schedule;
+    keep?: number;
+    destinationKeep?: number | null;
+};
 
-function saveMachine(
+const saving = ref<number | null>(null);
+const pendingDestinationKeep = ref<{
+    machineId: number;
+    machineName: string;
+    destinationKey: string | null;
+    count: number;
+} | null>(null);
+const confirmingDestinationKeep = ref(false);
+const keepProcessing = ref(false);
+
+function saveMachine(machine: BackupMachine, change: MachineChange): void {
+    const next = change.destinationKeep;
+    if (
+        next !== undefined &&
+        next !== null &&
+        (machine.destinationKeep === null || next < machine.destinationKeep)
+    ) {
+        pendingDestinationKeep.value = {
+            machineId: machine.id,
+            machineName: machine.name,
+            destinationKey: machine.destinationKeepKey,
+            count: next,
+        };
+        confirmingDestinationKeep.value = true;
+
+        return;
+    }
+    putMachine(machine, change);
+}
+
+function confirmDestinationKeep(): void {
+    const pending = pendingDestinationKeep.value;
+    if (!pending) return;
+    const current = props.machines.find((m) => m.id === pending.machineId);
+    if (!current || current.destinationKeepKey !== pending.destinationKey) {
+        confirmingDestinationKeep.value = false;
+        toast.error(
+            trans(
+                'This machine’s backup destination changed. Refresh and choose again.',
+            ),
+        );
+        refresh();
+
+        return;
+    }
+    putMachine(current, { destinationKeep: pending.count }, () => {
+        confirmingDestinationKeep.value = false;
+    });
+}
+
+function putMachine(
     machine: BackupMachine,
-    change: {
-        destinationId?: number | null;
-        schedule?: Schedule;
-        keep?: number;
-    },
+    change: MachineChange,
+    onSuccess?: () => void,
 ): void {
     const destinationId =
         change.destinationId !== undefined
@@ -193,14 +264,32 @@ function saveMachine(
             : destinationId
               ? machine.schedule
               : 'off');
+    const onlyDestinationKeep =
+        change.destinationId === undefined &&
+        change.schedule === undefined &&
+        change.keep === undefined &&
+        change.destinationKeep !== undefined;
 
     router.put(
         workspacePath(`/machines/${machine.id}/backups`),
-        {
-            destination_id: destinationId,
-            schedule,
-            ...(change.keep === undefined ? {} : { keep: change.keep }),
-        },
+        onlyDestinationKeep
+            ? {
+                  destination_keep: change.destinationKeep,
+                  expected_destination_keep: machine.destinationKeep,
+                  expected_destination_key: machine.destinationKeepKey,
+              }
+            : {
+                  destination_id: destinationId,
+                  schedule,
+                  expected_destination_key: machine.destinationKeepKey,
+                  ...(change.keep === undefined ? {} : { keep: change.keep }),
+                  ...(change.destinationKeep === undefined
+                      ? {}
+                      : {
+                            destination_keep: change.destinationKeep,
+                            expected_destination_keep: machine.destinationKeep,
+                        }),
+              },
         {
             preserveScroll: true,
             preserveState: true,
@@ -211,12 +300,24 @@ function saveMachine(
                 'summary',
                 ...(change.keep === undefined ? [] : ['history']),
             ],
-            onStart: () => (saving.value = machine.id),
-            onFinish: () => (saving.value = null),
-            onError: (bag) =>
+            onStart: () => {
+                saving.value = machine.id;
+                if (onSuccess) keepProcessing.value = true;
+            },
+            onFinish: () => {
+                saving.value = null;
+                keepProcessing.value = false;
+            },
+            onSuccess,
+            onError: (bag) => {
                 toast.error(
                     `${machine.name}: ${Object.values(bag)[0] ?? trans('That didn’t save.')}`,
-                ),
+                );
+                if (onSuccess) {
+                    confirmingDestinationKeep.value = false;
+                }
+                refresh();
+            },
         },
     );
 }
@@ -496,48 +597,12 @@ function poll(): void {
 
 onMounted(poll);
 onBeforeUnmount(() => clearTimeout(timer));
-
-const storageStarters = computed(() =>
-    (props.storage ?? []).map((shortcut) => ({
-        key: shortcut.key,
-        logo: shortcut.logo,
-        title: trans(':provider, set up for you', { provider: shortcut.name }),
-        description: shortcut.accounts.length
-            ? trans(
-                  'ServerOS makes a private bucket and a key for it in :account',
-                  { account: shortcut.accounts[0].label },
-              )
-            : trans(
-                  'Connect an account and ServerOS makes the bucket and its key',
-              ),
-        href: shortcut.accounts[0]?.href ?? shortcut.connect,
-    })),
-);
-
-const starterKinds = computed(() => [
-    {
-        kind: 's3' as const,
-        icon: 'database-fill' as const,
-        title: trans('S3 bucket'),
-        description: trans(
-            'Cloudflare R2, Backblaze B2, AWS, Hetzner or any S3-compatible storage',
-        ),
-        logos: ['cloudflare', 'backblaze', 'hetzner', 'digitalocean', 'minio'],
-    },
-    {
-        kind: 'machine' as const,
-        icon: 'machines-fill' as const,
-        title: trans('Another machine'),
-        description: trans('A machine you’ve connected, over SFTP'),
-        logos: [],
-    },
-]);
 </script>
 
 <template>
     <Head :title="$t('Backups')" />
 
-    <DashHeader :crumbs="[{ label: $t('Backups') }]">
+    <DashHeader :crumbs="[{ label: $t('Backups') }]" :guide="tabGuides[tab]">
         <template v-if="machines.length && canManage" #actions>
             <DashButton
                 :icon="Plus"
@@ -589,12 +654,19 @@ const starterKinds = computed(() => [
         <BackupsCards
             :summary="summary"
             :destinations="destinations"
+            :storage="storage ?? []"
             :can-manage="canManage"
-            @add-destination="addDestination()"
+            @add-destination="addDestination"
             @open-destinations="tab = 'destinations'"
         />
 
         <template v-if="tab === 'machines'">
+            <BackupsOff
+                v-if="off.length && canManage"
+                :machines="off"
+                :destinations="destinations"
+                @add-destination="addDestination()"
+            />
             <div
                 class="flex min-h-14 flex-wrap items-center gap-2 px-5 py-3 lg:flex-nowrap lg:py-0"
             >
@@ -676,117 +748,27 @@ const starterKinds = computed(() => [
                 >
             </div>
 
-            <section
-                v-if="!destinations.length"
-                class="flex flex-col border-t-[0.5px] border-edge"
-                aria-labelledby="destination-heading"
-            >
-                <div class="flex flex-col gap-0.5 px-5 py-4">
-                    <h2
-                        id="destination-heading"
-                        class="text-[14px]/5 font-medium tracking-[-0.01em] text-fg-primary"
-                    >
-                        {{ $t('Where should backups go?') }}
-                    </h2>
-                    <p class="text-[13px]/5 text-pretty text-fg-tertiary">
-                        {{
-                            $t(
-                                'Somewhere off the machine, so a dead disk or a bad deploy doesn’t take them with it. Then pick a schedule for each machine.',
-                            )
-                        }}
-                    </p>
-                </div>
-                <button
-                    v-for="option in starterKinds"
-                    :key="option.kind"
-                    type="button"
-                    class="group flex h-14 w-full items-center gap-3 border-t-[0.5px] border-edge px-5 text-left transition-colors enabled:cursor-pointer enabled:hover:bg-surface-hover disabled:opacity-60"
-                    :disabled="!canManage"
-                    @click="addDestination(option.kind)"
-                >
-                    <FilledIcon :name="option.icon" class="text-fg-muted" />
-                    <span class="flex min-w-0 grow flex-col">
-                        <span
-                            class="text-[13px]/5 font-medium tracking-[-0.01em] text-fg-primary"
-                            >{{ option.title }}</span
-                        >
-                        <span class="truncate text-[12px]/4 text-fg-tertiary">{{
-                            option.description
-                        }}</span>
-                    </span>
-                    <span
-                        v-if="option.logos.length"
-                        class="hidden items-center gap-2.5 sm:flex"
-                        aria-hidden="true"
-                    >
-                        <BrandLogo
-                            v-for="logo in option.logos"
-                            :key="logo"
-                            :name="logo"
-                            :size="14"
-                        />
-                    </span>
-                    <ArrowRight
-                        v-if="canManage"
-                        class="size-3.5 shrink-0 text-fg-faint transition-colors group-hover:text-fg-secondary"
-                        :stroke-width="2"
-                        aria-hidden="true"
-                    />
-                </button>
-                <button
-                    v-for="option in storageStarters"
-                    :key="option.key"
-                    type="button"
-                    class="group flex h-14 w-full cursor-pointer items-center gap-3 border-t-[0.5px] border-edge px-5 text-left transition-colors hover:bg-surface-hover"
-                    @click="router.visit(workspacePath(option.href))"
-                >
-                    <BrandLogo :name="option.logo" :size="16" />
-                    <span class="flex min-w-0 grow flex-col">
-                        <span
-                            class="text-[13px]/5 font-medium tracking-[-0.01em] text-fg-primary"
-                            >{{ option.title }}</span
-                        >
-                        <span class="truncate text-[12px]/4 text-fg-tertiary">{{
-                            option.description
-                        }}</span>
-                    </span>
-                    <ArrowRight
-                        class="size-3.5 shrink-0 text-fg-faint transition-colors group-hover:text-fg-secondary"
-                        :stroke-width="2"
-                        aria-hidden="true"
-                    />
-                </button>
-                <p
-                    v-if="!canManage"
-                    class="border-t-[0.5px] border-edge px-5 py-3 text-[13px]/5 text-fg-tertiary"
-                >
-                    {{ $t('Ask someone who manages machines to add one.') }}
-                </p>
-            </section>
-
-            <template v-else>
-                <BackupMachinesTable
-                    v-if="visibleMachines.length"
-                    v-model:selected="selected"
-                    class="border-t-[0.5px] border-edge"
-                    :machines="visibleMachines"
-                    :destinations="destinations"
-                    :can-manage="canManage"
-                    :saving="saving"
-                    :running="running"
-                    :keep-released="keepReleased"
-                    @save="saveMachine"
-                    @run="backUp"
-                    @restore="restoreService"
-                    @add-destination="addDestination()"
-                />
-                <p
-                    v-else
-                    class="border-t-[0.5px] border-edge px-5 py-10 text-center text-[13px]/5 text-fg-muted"
-                >
-                    {{ $t('No machines match.') }}
-                </p>
-            </template>
+            <BackupMachinesTable
+                v-if="visibleMachines.length"
+                v-model:selected="selected"
+                class="border-t-[0.5px] border-edge"
+                :machines="visibleMachines"
+                :destinations="destinations"
+                :can-manage="canManage"
+                :saving="saving"
+                :running="running"
+                :keep-released="keepReleased"
+                @save="saveMachine"
+                @run="backUp"
+                @restore="restoreService"
+                @add-destination="addDestination()"
+            />
+            <EmptyNote
+                v-else
+                :title="$t('No machines match.')"
+                clearable
+                @clear="clearFilters"
+            />
         </template>
 
         <template v-else-if="tab === 'destinations'">
@@ -798,6 +780,11 @@ const starterKinds = computed(() => [
                         )
                     }}
                 </p>
+                <GuideButton
+                    to="/guides/backups#1-add-a-destination"
+                    :label="$t('How to add one')"
+                    folds
+                />
             </div>
             <DestinationsTable
                 v-if="destinations.length"
@@ -808,20 +795,19 @@ const starterKinds = computed(() => [
                 @remove="askRemove"
                 @retry="retry"
             />
-            <div
-                v-else
-                class="flex flex-col items-center gap-3 border-t-[0.5px] border-edge px-5 py-10 text-center"
-            >
-                <p class="text-[13px]/5 text-fg-muted">
-                    {{ $t('No destinations yet.') }}
-                </p>
+            <EmptyNote v-else :title="$t('No destinations yet.')">
                 <DashButton
                     v-if="canManage"
                     :icon="Plus"
                     :label="$t('Add destination')"
                     @click="addDestination()"
                 />
-            </div>
+                <GuideButton
+                    to="/guides/backups#1-add-a-destination"
+                    :label="$t('What’s a destination?')"
+                    size="md"
+                />
+            </EmptyNote>
         </template>
 
         <template v-else>
@@ -829,6 +815,11 @@ const starterKinds = computed(() => [
                 <p class="text-[13px]/5 text-fg-tertiary">
                     {{ $t('The last 100 backups and restores.') }}
                 </p>
+                <GuideButton
+                    to="/guides/backups#restoring-a-backup"
+                    :label="$t('How restoring works')"
+                    folds
+                />
             </div>
             <HistoryTable
                 v-if="history.length"
@@ -853,6 +844,7 @@ const starterKinds = computed(() => [
     <BackupDestinationDialog
         v-model:open="dialogOpen"
         :machines="dialogMachines"
+        :off="off"
         :editing="editing"
         :initial-type="initialType"
         :storage="storage ?? []"
@@ -955,6 +947,50 @@ const starterKinds = computed(() => [
                     variant="danger"
                     :label="$t('Remove destination')"
                     :loading="removeProcessing"
+                />
+            </form>
+        </DialogContent>
+    </Dialog>
+
+    <Dialog v-model:open="confirmingDestinationKeep">
+        <DialogContent
+            class="workspace-panel ds-modal font-ui text-foreground sm:max-w-md"
+        >
+            <DialogHeader>
+                <DialogTitle>{{
+                    $t('Keep fewer backups of :name?', {
+                        name: String(pendingDestinationKeep?.machineName ?? ''),
+                    })
+                }}</DialogTitle>
+                <DialogDescription>
+                    {{
+                        $t(
+                            ':name keeps the last :count backups of each service at the destination from now on. After its next backup, the oldest ones beyond that are deleted for good, and this can’t be undone.',
+                            {
+                                name: String(
+                                    pendingDestinationKeep?.machineName ?? '',
+                                ),
+                                count: String(
+                                    pendingDestinationKeep?.count ?? '',
+                                ),
+                            },
+                        )
+                    }}
+                </DialogDescription>
+            </DialogHeader>
+            <form
+                class="flex justify-end gap-2"
+                @submit.prevent="confirmDestinationKeep"
+            >
+                <DashButton
+                    :label="$t('Cancel')"
+                    @click="confirmingDestinationKeep = false"
+                />
+                <DashButton
+                    type="submit"
+                    variant="danger"
+                    :label="$t('Delete older backups')"
+                    :loading="keepProcessing"
                 />
             </form>
         </DialogContent>

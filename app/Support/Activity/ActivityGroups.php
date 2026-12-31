@@ -8,14 +8,14 @@ final class ActivityGroups
 {
     /** @var array<string, array{0: string, 1: list<string>, 2?: list<string>}> */
     public const GROUPS = [
-        'deploys' => ['Deploys and apps', ['service.deploy', 'service.deploy_done', 'service.deploy_failed', 'service.rollback', 'app.', 'serverless.', 'github.', 'registry.', 'project.', 'import.']],
+        'deploys' => ['Deploys and apps', ['service.deploy', 'service.deploy_done', 'service.deploy_failed', 'service.rollback', 'deploy.', 'app.', 'serverless.', 'github.', 'registry.', 'project.', 'import.']],
         'services' => ['Services', ['service.', 'service_group.'], ['service.deploy', 'service.deploy_done', 'service.deploy_failed', 'service.rollback']],
         'machines' => ['Machines and console', ['machine.', 'machines.', 'cloud.', 'machine_group.', 'tag.', 'tags.', 'machine_policy.', 'updates.', 'daemon.', 'console.', 'file.', 'job.']],
-        'monitors' => ['Monitors and alerts', ['monitor.', 'alerts.', 'issues.', 'status_page.']],
+        'monitors' => ['Monitors and alerts', ['monitor.', 'alerts.', 'issues.', 'status_page.', 'telemetry.', 'chart_dashboard.', 'chart_alert.']],
         'backups' => ['Backups', ['backup.', 'backups.', 'backup_destination.']],
         'workflows' => ['Workflows, agents and fixes', ['workflow.', 'fix.', 'agent.']],
         'members' => ['Members and roles', ['member.', 'role.', 'access_review.']],
-        'workspace' => ['Workspace and billing', ['workspace.', 'plan.', 'billing.', 'domain.', 'panel.', 'integration.', 'marketplace.']],
+        'workspace' => ['Workspace and billing', ['workspace.', 'plan.', 'billing.', 'agreement.', 'domain.', 'panel.', 'integration.', 'marketplace.']],
         'security' => ['Security, MCP and API', ['security.', 'sign_in', 'sign_in.', 'account.', 'sso.', 'email_domain.', 'mcp.', 'ai.', 'api.', 'scim.', 'activity.', 'secret.', 'evidence.']],
     ];
 

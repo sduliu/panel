@@ -4,7 +4,8 @@ import { trans } from 'laravel-vue-i18n';
 import { computed } from 'vue';
 import BrandLogo from '@/components/dash/BrandLogo.vue';
 import DashTray from '@/components/dash/DashTray.vue';
-import FilledIcon from '@/components/icons/FilledIcon.vue';
+import HomeAllLink from '@/components/home/HomeAllLink.vue';
+import MeterBlocks from '@/components/machines/MeterBlocks.vue';
 import IconTip from '@/components/workspace/IconTip.vue';
 import { timeAgo } from '@/lib/timeAgo';
 import { onWorkspace } from '@/lib/workspaceRoute';
@@ -35,6 +36,7 @@ export type InfraMachine = {
     running: number;
     failing: number;
     securityUpdates: number;
+    updatesChecked: boolean;
     lastBackupAt: string | null;
 };
 
@@ -43,23 +45,16 @@ const { infra, slug } = defineProps<{
     slug: string;
 }>();
 
-const CONNECTION: Record<string, { dot: string; label: string }> = {
-    online: { dot: 'bg-status-live', label: trans('Online') },
-    demo: { dot: 'bg-status-live', label: trans('Online') },
-    degraded: { dot: 'bg-status-pending', label: trans('Degraded') },
-    offline: { dot: 'bg-status-down', label: trans('Offline') },
+const CONNECTION: Record<string, { tone: string; label: string }> = {
+    online: { tone: 'text-fg-muted', label: trans('Online') },
+    demo: { tone: 'text-fg-muted', label: trans('Online') },
+    degraded: { tone: 'text-status-pending', label: trans('Degraded') },
+    offline: { tone: 'text-status-down', label: trans('Offline') },
 };
-const connecting = { dot: 'bg-fg-faint', label: trans('Connecting') };
+const connecting = { tone: 'text-fg-muted', label: trans('Connecting') };
 
-function connection(machine: InfraMachine): { dot: string; label: string } {
+function connection(machine: InfraMachine): { tone: string; label: string } {
     return CONNECTION[machine.connection] ?? connecting;
-}
-
-function meterTone(value: number): string {
-    if (value >= 90) return 'bg-status-down';
-    if (value >= 75) return 'bg-status-pending';
-
-    return 'bg-fg-tertiary';
 }
 
 function machineHref(id: number): string {
@@ -76,48 +71,58 @@ function open(id: number, event: MouseEvent): void {
     router.visit(machineHref(id));
 }
 
+// The ones with a problem first, then by name. The rest are on the Machines page.
+const SHOWN = 8;
+const rank = (machine: InfraMachine): number =>
+    machine.connection === 'offline'
+        ? 0
+        : machine.connection === 'degraded' || machine.failing
+          ? 1
+          : 2;
+const shown = computed(() =>
+    [...infra.machines].sort((a, b) => rank(a) - rank(b)).slice(0, SHOWN),
+);
+const more = computed(
+    () => infra.more + infra.machines.length - shown.value.length,
+);
+
 const allMachines = computed(() => onWorkspace(machinesRoutes.index(slug)).url);
-const grid =
-    'grid grid-cols-[minmax(0,1.5fr)_minmax(0,0.8fr)_minmax(220px,1fr)_minmax(240px,1.2fr)_140px_80px] items-center gap-4 px-4 max-lg:grid-cols-[minmax(0,1fr)_auto] max-lg:gap-x-3 max-lg:gap-y-3 max-lg:py-3.5';
+// One grid for the whole table: columns fit their content and spare room goes between them.
+const tableGrid =
+    '@min-[760px]:grid @min-[760px]:justify-between @min-[760px]:gap-x-4 @min-[760px]:px-4 @min-[760px]:grid-cols-[minmax(118px,max-content)_max-content_220px_max-content_max-content] @min-[880px]:grid-cols-[minmax(118px,max-content)_max-content_220px_max-content_max-content_max-content]';
 </script>
 
 <template>
-    <DashTray icon="machines-fill" :title="$t('Infrastructure')">
+    <DashTray icon="machines-fill" :title="$t('Machines')">
         <template #actions>
-            <Link
-                :href="allMachines"
-                class="flex items-center gap-[9px] rounded-md text-[13px]/5 tracking-[-0.005em] text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-(--ds-ring)"
-            >
-                {{ $t('All machines') }}
-                <FilledIcon
-                    name="chevron-right"
-                    :size="14"
-                    class="text-fg-muted"
-                />
-            </Link>
+            <HomeAllLink :href="allMachines" :label="$t('All machines')" />
         </template>
 
-        <div role="table">
+        <div :class="tableGrid" role="table">
             <div
-                :class="grid"
-                class="h-9 border-b-[0.5px] border-edge-row text-[12px]/4 text-fg-muted max-lg:hidden"
+                class="hidden h-9 items-center border-b-[0.5px] border-edge-row px-4 text-[12px]/4 text-fg-muted @min-[760px]:col-span-full @min-[760px]:-mx-4 @min-[760px]:grid @min-[760px]:grid-cols-subgrid"
                 role="row"
             >
                 <span role="columnheader">{{ $t('Machine') }}</span>
-                <span role="columnheader">{{ $t('Where') }}</span>
+                <span role="columnheader" class="min-h-4 min-w-0 truncate">
+                    <span class="sr-only @min-[980px]:not-sr-only">{{
+                        $t('Where')
+                    }}</span>
+                </span>
                 <span role="columnheader">{{ $t('Load') }}</span>
                 <span role="columnheader">{{ $t('Services') }}</span>
                 <span role="columnheader">{{ $t('Updates') }}</span>
-                <span role="columnheader" class="text-right">{{
-                    $t('Backup')
-                }}</span>
+                <span
+                    role="columnheader"
+                    class="hidden text-right @min-[880px]:block"
+                    >{{ $t('Backup') }}</span
+                >
             </div>
 
             <div
-                v-for="machine in infra.machines"
+                v-for="machine in shown"
                 :key="machine.id"
-                :class="grid"
-                class="min-h-[60px] cursor-pointer border-edge-row py-3 transition-colors not-last:border-b-[0.5px] hover:bg-surface-hover"
+                class="grid min-h-14 cursor-pointer items-center border-edge-row px-4 py-2.5 transition-colors not-last:border-b-[0.5px] hover:bg-surface-hover @max-[760px]:grid-cols-[minmax(0,1fr)_auto] @max-[760px]:gap-x-3 @max-[760px]:gap-y-3 @max-[760px]:py-3.5 @min-[760px]:col-span-full @min-[760px]:-mx-4 @min-[760px]:grid-cols-subgrid"
                 role="row"
                 @click="open(machine.id, $event)"
             >
@@ -127,38 +132,51 @@ const grid =
                     role="cell"
                     @click.stop
                 >
-                    <span
-                        class="size-2 shrink-0 rounded-full"
-                        :class="connection(machine).dot"
-                        :title="connection(machine).label"
-                    />
                     <span class="flex min-w-0 flex-col">
                         <span
                             class="truncate text-[13.5px]/5 font-medium tracking-[-0.01em] text-fg-primary"
                             >{{ machine.name }}</span
                         >
-                        <span class="text-[12px]/4 text-fg-muted">{{
-                            connection(machine).label
-                        }}</span>
+                        <!-- The figures above count the ones online, so only the rest say so. -->
+                        <span
+                            v-if="
+                                !['online', 'demo'].includes(machine.connection)
+                            "
+                            class="text-[12px]/4"
+                            :class="connection(machine).tone"
+                            >{{ connection(machine).label }}</span
+                        >
                     </span>
                 </Link>
 
                 <span
-                    class="flex min-w-0 items-center gap-2 text-[13px]/5 text-fg-secondary max-lg:justify-end"
+                    class="flex min-w-0 items-center gap-2 text-[13px]/5 text-fg-secondary @max-[760px]:justify-end @min-[760px]:max-w-[110px]"
                     role="cell"
+                    :title="machine.region ?? machine.provider ?? '–'"
                 >
                     <BrandLogo
                         v-if="machine.provider"
                         :name="machine.provider"
                         :size="16"
                     />
-                    <span class="truncate">{{
-                        machine.region ?? machine.provider ?? '–'
-                    }}</span>
+                    <span
+                        class="sr-only min-w-0 @max-[760px]:not-sr-only @min-[980px]:not-sr-only"
+                        ><span class="block truncate">{{
+                            machine.region ?? machine.provider ?? '–'
+                        }}</span></span
+                    >
                 </span>
 
                 <span
-                    class="grid grid-cols-3 gap-2 max-lg:col-span-2"
+                    v-if="machine.connection === 'offline'"
+                    class="text-[12.5px]/4 text-fg-muted @max-[760px]:hidden"
+                    role="cell"
+                    :title="$t('No readings while it’s offline')"
+                    >–</span
+                >
+                <span
+                    v-else
+                    class="grid grid-cols-3 gap-2 @max-[760px]:col-span-2 @min-[760px]:min-w-0 @min-[760px]:[contain:inline-size]"
                     role="cell"
                 >
                     <span
@@ -174,31 +192,26 @@ const grid =
                         <span
                             class="flex items-baseline justify-between text-[11px]/3.5 text-fg-muted"
                         >
-                            <span>{{ label }}</span>
-                            <span class="text-fg-secondary tabular-nums">{{
-                                value === null ? '–' : `${value}%`
-                            }}</span>
-                        </span>
-                        <span
-                            class="h-1 overflow-hidden rounded-full bg-black/[0.06] dark:bg-white/[0.07]"
-                        >
                             <span
-                                v-if="value !== null"
-                                class="block h-full rounded-full"
-                                :class="meterTone(value)"
-                                :style="{ width: `${Math.max(2, value)}%` }"
-                            />
+                                class="@min-[760px]:min-w-0 @min-[760px]:truncate"
+                                >{{ label }}</span
+                            >
+                            <span
+                                class="text-fg-secondary tabular-nums @min-[760px]:shrink-0"
+                                >{{ value === null ? '–' : `${value}%` }}</span
+                            >
                         </span>
+                        <MeterBlocks :percent="value ?? 0" wide />
                     </span>
                 </span>
 
                 <span
-                    class="flex min-w-0 items-center gap-2.5 max-lg:col-span-2"
+                    class="flex min-w-0 items-center gap-2.5 @max-[760px]:col-span-2"
                     role="cell"
                 >
                     <span
                         v-if="machine.services.length"
-                        class="flex shrink-0 items-center"
+                        class="hidden shrink-0 items-center @max-[760px]:flex @min-[1100px]:flex"
                     >
                         <IconTip
                             v-for="(service, index) in machine.services"
@@ -222,8 +235,23 @@ const grid =
                         </IconTip>
                     </span>
                     <span class="min-w-0 truncate text-[12.5px]/4">
+                        <!-- What ran when it was last heard from says nothing about now. -->
                         <span
-                            v-if="machine.failing"
+                            v-if="
+                                machine.connection === 'offline' &&
+                                machine.total
+                            "
+                            class="text-fg-muted"
+                            >{{
+                                machine.total === 1
+                                    ? $t('1 service')
+                                    : $t(':count services', {
+                                          count: String(machine.total),
+                                      })
+                            }}</span
+                        >
+                        <span
+                            v-else-if="machine.failing"
                             class="font-medium text-status-down"
                             >{{
                                 $t(':count failing', {
@@ -251,24 +279,32 @@ const grid =
                     <span
                         v-if="machine.securityUpdates"
                         class="text-status-pending"
-                        >{{
+                    >
+                        <span class="hidden @min-[760px]:inline">{{
+                            $t(':count security', {
+                                count: String(machine.securityUpdates),
+                            })
+                        }}</span>
+                        <span class="@min-[760px]:hidden">{{
                             machine.securityUpdates === 1
                                 ? $t('1 security update')
                                 : $t(':count security updates', {
                                       count: String(machine.securityUpdates),
                                   })
-                        }}</span
-                    >
+                        }}</span>
+                    </span>
                     <span v-else class="text-fg-muted">{{
-                        $t('Up to date')
+                        machine.updatesChecked
+                            ? $t('No security updates')
+                            : $t('Not checked yet')
                     }}</span>
                 </span>
 
                 <span
-                    class="text-right text-[12.5px]/4 tabular-nums"
+                    class="hidden text-right text-[12.5px]/4 whitespace-nowrap tabular-nums @max-[760px]:block @min-[880px]:block"
                     role="cell"
                 >
-                    <span class="mr-1 text-fg-muted lg:hidden">{{
+                    <span class="mr-1 text-fg-muted @min-[880px]:hidden">{{
                         $t('Backup')
                     }}</span>
                     <span
@@ -284,10 +320,10 @@ const grid =
         </div>
 
         <Link
-            v-if="infra.more"
+            v-if="more"
             :href="allMachines"
             class="border-t-[0.5px] border-edge-row px-4 py-2.5 text-[12px]/4 font-medium text-fg-tertiary transition-colors hover:bg-surface-hover hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ds-ring)"
-            >{{ $t('+:count more', { count: String(infra.more) }) }}</Link
+            >{{ $t('+:count more', { count: String(more) }) }}</Link
         >
     </DashTray>
 </template>

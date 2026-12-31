@@ -13,7 +13,7 @@ import {
     SolarUserRoundCog as UserRoundCog,
     SolarCopy as Copy,
 } from '@/lib/solarIcons';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { toast } from '@/lib/toast';
 import InputError from '@/components/InputError.vue';
 import { Input } from '@/components/ui/input';
@@ -79,7 +79,6 @@ const props = defineProps<{
     ai: { providers: AiProvider[]; agentUses: string; canManage: boolean };
     aiModels?: { features: AiFeatureRow[]; options: AiProviderModels[] };
     mcpUrl: string;
-    guideUrl: string;
     termsAccepted: boolean;
     twoFactor: boolean;
     consoleUnlocked: boolean;
@@ -328,6 +327,23 @@ const snippet = computed(() =>
           )
         : null,
 );
+
+// The model list above loads late and pushes this section down, so a link to it finds it again,
+// once the list has its final height.
+watch(
+    () => props.aiModels,
+    () => {
+        if (window.location.hash !== '#connect') return;
+        requestAnimationFrame(() =>
+            requestAnimationFrame(() =>
+                document
+                    .getElementById('connect')
+                    ?.scrollIntoView({ block: 'start' }),
+            ),
+        );
+    },
+    { once: true, flush: 'post' },
+);
 </script>
 
 <template>
@@ -337,6 +353,8 @@ const snippet = computed(() =>
         <AiProviders v-bind="ai" />
         <Tile
             :title="$t('Model for each feature')"
+            guide="/guides/ai-providers#what-uses-it"
+            :guide-label="$t('What uses AI?')"
             :description="
                 $t(
                     'Pick which of your keys and models each feature runs on. Automatic uses the first key connected, or ServerOS’s own model.',
@@ -363,7 +381,10 @@ const snippet = computed(() =>
 
         <Tile
             v-if="!termsAccepted"
+            id="connect"
             :title="$t('Before you connect an AI app')"
+            guide="/guides/ai-apps"
+            :guide-label="$t('What’s MCP?')"
             :description="
                 $t(
                     'AI apps can work in :name for you: check what’s running, deploy, fix and organise. Read this first.',
@@ -440,6 +461,8 @@ const snippet = computed(() =>
             <Tile
                 id="connect"
                 :title="$t('Connect an AI app')"
+                guide="/guides/ai-apps-setup"
+                :guide-label="$t('How to connect one')"
                 :description="
                     $t(
                         'Let Claude, ChatGPT, Cursor and other AI apps work in :name for you: check what’s running, deploy, fix and organise.',
@@ -465,19 +488,11 @@ const snippet = computed(() =>
                         </p>
                         <p class="text-[13px]/5 text-(--ds-text-muted)">
                             {{
-                                ' ' +
                                 $t(
-                                    'The address you give the app. It only reaches :name. New to this? Read the',
+                                    'The address you give the app. It only reaches :name.',
                                     { name: workspace.name },
                                 )
                             }}
-                            <a
-                                :href="guideUrl"
-                                target="_blank"
-                                rel="noopener"
-                                class="font-medium text-(--ds-text) underline underline-offset-2"
-                                >{{ $t('step-by-step guide') }}</a
-                            >.
                         </p>
                     </div>
                     <div class="flex w-full gap-2 md:w-auto">
@@ -629,6 +644,8 @@ const snippet = computed(() =>
             <Tile
                 id="tool-calls"
                 :title="$t('AI tool calls')"
+                guide="/guides/ai-tool-calls"
+                :guide-label="$t('What counts as a call?')"
                 :description="
                     mcpCalls.unlimited
                         ? $t(

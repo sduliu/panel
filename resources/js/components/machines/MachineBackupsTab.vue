@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { trans } from 'laravel-vue-i18n';
 import { computed, ref } from 'vue';
+import BoxSection from '@/components/dash/BoxSection.vue';
 import DashButton from '@/components/dash/DashButton.vue';
 import DashTable from '@/components/dash/DashTable.vue';
 import DashTd from '@/components/dash/DashTd.vue';
@@ -100,18 +101,14 @@ async function runNow(): Promise<void> {
 
 <template>
     <div class="flex flex-col gap-3 px-6 py-4">
-        <section class="dash-card flex flex-col overflow-hidden">
-            <div class="flex flex-wrap items-center gap-3 px-[18px] py-3">
-                <div class="flex min-w-0 flex-1 flex-col">
-                    <h2
-                        class="text-[14px]/5 font-medium tracking-[-0.01em] text-fg-primary"
-                    >
-                        {{ $t('Backups') }}
-                    </h2>
-                    <p class="text-[13px]/5 text-fg-tertiary">
-                        {{ scheduleLabel }}
-                    </p>
-                </div>
+        <BoxSection
+            icon="database-fill"
+            :title="$t('Backups')"
+            guide="/guides/backups#whats-included"
+            :guide-label="$t('What gets backed up?')"
+            :meta="scheduleLabel"
+        >
+            <template #actions>
                 <DashButton
                     icon="settings-fill"
                     :label="$t('Schedule and destination')"
@@ -124,7 +121,7 @@ async function runNow(): Promise<void> {
                     :loading="running"
                     @click="runNow"
                 />
-            </div>
+            </template>
             <DashTable
                 v-if="backups.length"
                 class="border-t-[0.5px] border-edge-row"
@@ -201,6 +198,6 @@ async function runNow(): Promise<void> {
                         : $t('No backups yet. The first runs on schedule.')
                 }}
             </p>
-        </section>
+        </BoxSection>
     </div>
 </template>

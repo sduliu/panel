@@ -6,7 +6,7 @@ import {
     DropdownMenuLabel,
     DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
-import { nodeLogo } from './format';
+import { nodeName, nodeLogo } from './format';
 import type { NodeLink, ProjectNode } from './types';
 
 const { node, unlinked, links } = defineProps<{
@@ -45,7 +45,7 @@ defineEmits<{
             @select="$emit('connect', resource)"
         >
             <BrandLogo :name="nodeLogo(resource)" :src="resource.icon" />
-            {{ resource.name }}
+            {{ nodeName(resource) }}
         </DropdownMenuItem>
     </template>
     <template v-if="links.length">
@@ -58,7 +58,7 @@ defineEmits<{
             @select="$emit('disconnect', item.link)"
         >
             <X class="size-4" :stroke-width="1.75" />
-            {{ item.other?.name }}
+            {{ item.other ? nodeName(item.other) : '' }}
         </DropdownMenuItem>
     </template>
     <DropdownMenuSeparator
@@ -68,11 +68,8 @@ defineEmits<{
         <X class="size-4" :stroke-width="1.75" />
         {{ $t('Take out of the project') }}
     </DropdownMenuItem>
-    <DropdownMenuItem
-        class="text-status-down focus:bg-status-down/10 focus:text-status-down"
-        @select="$emit('delete')"
-    >
-        <Trash2 class="size-4 text-current" :stroke-width="1.75" />
+    <DropdownMenuItem variant="destructive" @select="$emit('delete')">
+        <Trash2 class="size-4" :stroke-width="1.75" />
         {{ $t('Delete…') }}
     </DropdownMenuItem>
 </template>

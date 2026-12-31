@@ -14,6 +14,7 @@ import {
     Dialog,
     DialogContent,
     DialogDescription,
+    DialogEsc,
     DialogTitle,
 } from '@/components/ui/dialog';
 import { SelectMenu } from '@/components/ui/select';
@@ -22,9 +23,15 @@ import { onWorkspace } from '@/lib/workspaceRoute';
 import integrationRoutes from '@/routes/workspace/integrations';
 import type { Workspace } from '@/types';
 
-const { provider, logo = null } = defineProps<{
+const {
+    provider,
+    logo = null,
+    about = null,
+} = defineProps<{
     provider: ProviderInfo | null;
     logo?: string | null;
+    /** What connecting it does, where the page behind only names it. */
+    about?: string | null;
 }>();
 
 const open = defineModel<boolean>('open', { default: false });
@@ -154,6 +161,7 @@ const fieldClass =
                             class="text-[13px]/5 text-fg-tertiary"
                         >
                             {{
+                                about ??
                                 $t(
                                     'ServerOS checks it with :name before saving it.',
                                     { name: provider.name },
@@ -161,10 +169,7 @@ const fieldClass =
                             }}
                         </DialogDescription>
                     </div>
-                    <kbd
-                        class="flex h-5 items-center rounded-[5px] border-[0.5px] border-edge-strong px-1.5 font-ui text-[11px]/[14px] text-fg-muted"
-                        >Esc</kbd
-                    >
+                    <DialogEsc />
                 </div>
 
                 <div class="flex flex-col gap-4 px-5 pb-[18px]">

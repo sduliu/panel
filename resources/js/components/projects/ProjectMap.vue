@@ -13,6 +13,7 @@ import {
 } from 'vue';
 import BrandLogo from '@/components/dash/BrandLogo.vue';
 import DashButton from '@/components/dash/DashButton.vue';
+import DashTray from '@/components/dash/DashTray.vue';
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -20,14 +21,15 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import {
+    nodeName,
     ago,
     kindLabels,
     linkSettings,
     nodeLogo,
     nodeSoftware,
     softwareName,
-    statusColours,
 } from './format';
 import NodeMenuItems from './NodeMenuItems.vue';
 import type {
@@ -66,6 +68,8 @@ const emit = defineEmits<{
     addExisting: [];
     addResource: [kind: Exclude<NodeKind, 'app'>];
 }>();
+
+const { isNew } = useDashboardDesign();
 
 const nodes = computed(() => groups.flatMap((g) => g.nodes));
 const nodeById = computed(() => new Map(nodes.value.map((n) => [n.id, n])));
@@ -135,16 +139,32 @@ function sub(node: ProjectNode): string {
     return node.port ? `${software} · :${node.port}` : software;
 }
 
-function stateLabel(node: ProjectNode): string {
+// A card says what it is, or what's wrong with it. An offline machine says so itself, once.
+function troubled(node: ProjectNode): boolean {
+    return !node.machine.offline && node.state !== 'live';
+}
+
+function cardLine(node: ProjectNode): string {
+    if (!troubled(node)) return sub(node);
     const labels = {
         live: 'Running',
         deploying: 'Deploying',
-        pending: 'Starting',
+        pending: 'Not running yet',
         stopped: 'Stopped',
         down: 'Its deploy failed',
     } as const;
 
     return trans(labels[node.state]);
+}
+
+function cardTone(node: ProjectNode): string {
+    if (!troubled(node) || node.state === 'stopped') return 'text-fg-tertiary';
+
+    return node.state === 'down'
+        ? 'text-status-down'
+        : node.state === 'deploying'
+          ? 'text-status-deploying'
+          : 'text-status-pending';
 }
 
 function dataLabel(node: ProjectNode): string {
@@ -170,10 +190,10 @@ function memberTitle(group: MachineGroup): string | undefined {
     return group.member.error ?? trans(labels[group.member.state]);
 }
 
-const memberDot: Record<string, string> = {
-    pending: 'bg-status-deploying animate-pulse',
-    failed: 'bg-status-down',
-    offline: 'bg-status-stopped',
+const memberTone: Record<string, string> = {
+    pending: 'text-status-deploying',
+    failed: 'text-status-down',
+    offline: 'text-status-down',
 };
 
 const viewport = useTemplateRef<HTMLElement>('viewport');
@@ -186,16 +206,42 @@ const touched = ref(false);
 
 type Wire = {
     id: number;
+    /** The two services it joins. */
+    ends: [number, number];
     d: string;
     state: ProjectLink['state'];
     from: { x: number; y: number };
     to: { x: number; y: number };
     label: string;
     labelAt: { x: number; y: number };
+    /** Where the label goes when it's the service being pointed at, not the database. */
+    farLabelAt?: { x: number; y: number };
     start: boolean;
     error: string | null;
 };
 const wires = ref<Wire[]>([]);
+
+// The setting each line carries shows when you point at one of its ends, or when it failed.
+const pointed = ref<number | null>(null);
+const lit = (wire: Wire) =>
+    pointed.value !== null && wire.ends.includes(pointed.value);
+const labelled = computed(() =>
+    wires.value
+        .filter((wire) => wire.label && (wire.state === 'failed' || lit(wire)))
+        .map((wire) => ({
+            ...wire,
+            labelAt:
+                wire.farLabelAt && wire.ends[0] === pointed.value
+                    ? wire.farLabelAt
+                    : wire.labelAt,
+        })),
+);
+// Lines share their way, so the ones pointed at are drawn last, over the others.
+const drawn = computed(() =>
+    isNew.value
+        ? [...wires.value].sort((a, b) => Number(lit(a)) - Number(lit(b)))
+        : wires.value,
+);
 
 function cardRef(id: number) {
     return (el: unknown) => {
@@ -233,6 +279,139 @@ function box(el: HTMLElement, origin: DOMRect): Box {
 
 type Side = 'left' | 'right' | 'top' | 'bottom';
 type Route = 'straight' | 'bracket';
+
+/** Along, up or down the lane at x, then along again, with rounded corners. */
+function lanePath(
+    from: { x: number; y: number },
+    x: number,
+    to: { x: number; y: number },
+): string {
+    const dy = to.y - from.y;
+    if (Math.abs(dy) < 1 && (to.x - x) * (x - from.x) > 0)
+        return `M ${from.x} ${from.y} H ${to.x}`;
+    const r = Math.min(10, Math.abs(dy) / 2);
+    const down = dy > 0 ? r : -r;
+    const on = to.x > x ? r : -r;
+
+    return `M ${from.x} ${from.y} H ${x - r} Q ${x} ${from.y} ${x} ${from.y + down} V ${to.y - down} Q ${x} ${to.y} ${x + on} ${to.y} H ${to.x}`;
+}
+
+type Plan = {
+    link: ProjectLink;
+    a: Box;
+    r: Box;
+    from: Side;
+    to: Side;
+    route: Route;
+};
+
+// Databases used by the same services share one lane, so six apps on a database and a cache are one
+// line that branches at each end, not twelve that cross. Neighbours on a machine join directly.
+function lanes(plans: Plan[]): Wire[] {
+    const direct = (plan: Plan) =>
+        (plan.from === 'top' || plan.from === 'bottom') &&
+        Math.abs(
+            plan.from === 'top'
+                ? plan.a.top - plan.r.bottom
+                : plan.r.top - plan.a.bottom,
+        ) <= 60;
+    const users = new Map<number, number[]>();
+    for (const { link } of plans.filter((plan) => !direct(plan)))
+        users.set(link.resource, [
+            ...(users.get(link.resource) ?? []),
+            link.app,
+        ]);
+    const laneOf = (plan: Plan) =>
+        `${plan.r.left < plan.a.right ? 'back' : 'on'}:${(users.get(plan.link.resource) ?? []).sort((a, b) => a - b).join()}`;
+
+    const routed = plans.filter((plan) => !direct(plan));
+    const keys = [...new Set(routed.map(laneOf))].sort((a, b) =>
+        a.startsWith('back') === b.startsWith('back')
+            ? 0
+            : a.startsWith('back')
+              ? -1
+              : 1,
+    );
+    const start = Math.max(0, ...routed.map((plan) => plan.a.right)) + 24;
+    const ahead = routed
+        .filter((plan) => plan.r.left >= plan.a.right)
+        .map((plan) => plan.r.left - 24);
+    const end = Math.max(start, ahead.length ? Math.min(...ahead) : start + 60);
+    const step = Math.min(18, (end - start) / Math.max(1, keys.length));
+    const laneX = (key: string) =>
+        (start + end) / 2 + (keys.indexOf(key) - (keys.length - 1) / 2) * step;
+
+    const exits = new Map<number, string[]>();
+    for (const key of keys)
+        for (const plan of routed.filter((item) => laneOf(item) === key)) {
+            const list = exits.get(plan.link.app) ?? [];
+            if (!list.includes(key)) exits.set(plan.link.app, [...list, key]);
+        }
+
+    return [...plans]
+        .sort(
+            (p, q) =>
+                Number(p.link.state === 'applied') -
+                Number(q.link.state === 'applied'),
+        )
+        .map((plan) => {
+            const { link, a, r } = plan;
+            const resource = nodeById.value.get(link.resource);
+            const shared = {
+                id: link.id,
+                ends: [link.app, link.resource] as [number, number],
+                state: link.state,
+                label:
+                    link.env[0] ??
+                    (resource?.template
+                        ? linkSettings[resource.template]
+                        : '') ??
+                    '',
+                start: false,
+                error: link.error,
+            };
+            if (direct(plan)) {
+                const from = {
+                    x: a.cx,
+                    y: plan.from === 'top' ? a.top : a.bottom,
+                };
+                const to = {
+                    x: r.cx,
+                    y: plan.from === 'top' ? r.bottom : r.top,
+                };
+
+                return {
+                    ...shared,
+                    from,
+                    to,
+                    d: `M ${from.x} ${from.y} L ${to.x} ${to.y}`,
+                    labelAt: { x: from.x, y: (from.y + to.y) / 2 },
+                };
+            }
+            const key = laneOf(plan);
+            const own = exits.get(link.app) ?? [key];
+            const gap = Math.min(
+                12,
+                (a.bottom - a.top - 20) / Math.max(1, own.length - 1),
+            );
+            const x = laneX(key);
+            const from = {
+                x: a.right,
+                y: a.cy + (own.indexOf(key) - (own.length - 1) / 2) * gap,
+            };
+            const to = { x: r.left < a.right ? r.right : r.left, y: r.cy };
+
+            return {
+                ...shared,
+                from,
+                to,
+                d: lanePath(from, x, to),
+                start: true,
+                labelAt: { x: from.x + 6, y: from.y },
+                farLabelAt: { x: Math.min(x, to.x) + 12, y: to.y },
+            };
+        });
+}
 
 function measure(): void {
     const root = content.value;
@@ -280,6 +459,11 @@ function measure(): void {
 
         return [{ link, a, r, from, to, route }];
     });
+
+    if (isNew.value) {
+        wires.value = lanes(plans);
+        return;
+    }
 
     const spread = new Map<string, number>();
     const ends = (
@@ -355,6 +539,7 @@ function measure(): void {
 
         return {
             id: link.id,
+            ends: [link.app, link.resource],
             d,
             state: link.state,
             from: p1,
@@ -371,8 +556,41 @@ function measure(): void {
 }
 
 const viewportHeight = computed(() =>
-    Math.min(560, Math.max(279, Math.ceil(natural.value.height))),
+    isNew.value
+        ? Math.min(
+              720,
+              Math.ceil(
+                  natural.value.height *
+                      (touched.value ? fitted.value : scale.value),
+              ),
+          )
+        : Math.min(560, Math.max(279, Math.ceil(natural.value.height))),
 );
+
+// The new dashboard opens with the whole map in view, unless that would make it too small to read.
+const fitted = ref(1);
+const overflows = computed(
+    () =>
+        touched.value ||
+        natural.value.height * fitted.value > 721 ||
+        natural.value.width * fitted.value >
+            (viewport.value?.clientWidth ?? Infinity) + 1,
+);
+
+function open(): void {
+    const el = viewport.value;
+    if (!el || !natural.value.width) return;
+    fitted.value = Math.max(
+        0.75,
+        Math.min(
+            1,
+            el.clientWidth / natural.value.width,
+            720 / natural.value.height,
+        ),
+    );
+    scale.value = fitted.value;
+    nextTick(centre);
+}
 
 function centre(): void {
     const el = viewport.value;
@@ -453,7 +671,9 @@ function endPan(event: PointerEvent): void {
 function relayout(): void {
     nextTick(() => {
         measure();
-        if (!touched.value && scale.value === 1) offset.value = { x: 0, y: 0 };
+        if (isNew.value && !touched.value) open();
+        else if (!touched.value && scale.value === 1)
+            offset.value = { x: 0, y: 0 };
     });
 }
 
@@ -479,9 +699,9 @@ onMounted(() => {
 onBeforeUnmount(() => observer?.disconnect());
 
 const control =
-    'flex h-6 cursor-pointer items-center justify-center rounded-[6px] border-[0.5px] border-edge-control bg-white px-2 text-[12px]/4 font-medium text-fg-tertiary transition-colors hover:text-fg-primary disabled:cursor-default disabled:opacity-50 dark:bg-[#1d1d1d]';
+    'flex h-6 cursor-pointer items-center justify-center rounded-[6px] border-[0.5px] border-edge-control bg-white px-2 text-[12px]/4 font-medium text-fg-tertiary transition-colors hover:text-fg-primary disabled:cursor-default disabled:opacity-50 dark:bg-(color:--dark-1d)';
 const card =
-    'flex h-[60px] w-[228px] items-center gap-2.5 rounded-[10px] border-[0.5px] border-[#dcdcdc] bg-white px-3 text-left shadow-[0_3px_4px_-2px_rgb(0_0_0/0.12),0_1px_2px_rgb(0_0_0/0.12)] transition-colors dark:border-[#323232] dark:bg-[#1e1e1e] dark:shadow-[0_3px_4px_-2px_rgb(0_0_0/0.4),0_1px_2px_rgb(0_0_0/0.5)]';
+    'flex h-[60px] w-[228px] items-center gap-2.5 rounded-[10px] border-[0.5px] border-(color:--light-dc) bg-white px-3 text-left shadow-[0_3px_4px_-2px_rgb(0_0_0/0.12),0_1px_2px_rgb(0_0_0/0.12)] transition-colors dark:border-(color:--dark-32) dark:bg-(color:--dark-1e) dark:shadow-[0_3px_4px_-2px_rgb(0_0_0/0.4),0_1px_2px_rgb(0_0_0/0.5)]';
 const ghost =
     'flex h-[60px] w-[228px] cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border border-dashed border-edge-strong text-[13px]/5 font-medium text-fg-muted transition-colors hover:border-edge-tile hover:text-fg-secondary disabled:pointer-events-none disabled:opacity-50';
 
@@ -489,25 +709,12 @@ defineExpose({ fit });
 </script>
 
 <template>
-    <section
-        class="flex min-w-0 flex-col overflow-hidden rounded-[10px] border-[0.5px] border-edge-card bg-[#fafafa] shadow-card dark:bg-[#151515]"
-        :aria-label="$t('Map')"
+    <DashTray
+        icon="projects-fill"
+        :title="$t('Map')"
+        :meta="nodes.length ? summary : null"
     >
-        <header
-            class="flex h-10 shrink-0 items-center gap-2 border-b-[0.5px] border-edge-cell pr-2.5 pl-3.5"
-        >
-            <h2
-                class="text-[13px]/5 font-medium tracking-[-0.01em] text-fg-primary"
-            >
-                {{ $t('Map') }}
-            </h2>
-            <p
-                v-if="nodes.length"
-                class="truncate text-[13px]/5 tracking-[-0.005em] text-fg-tertiary"
-            >
-                {{ summary }}
-            </p>
-            <span class="grow" />
+        <template v-if="!isNew || overflows" #actions>
             <button
                 type="button"
                 :class="control"
@@ -534,7 +741,7 @@ defineExpose({ fit });
             >
                 {{ $t('Fit') }}
             </button>
-        </header>
+        </template>
 
         <div
             v-if="!nodes.length"
@@ -565,8 +772,9 @@ defineExpose({ fit });
             class="relative cursor-grab touch-none overflow-hidden select-none [--map-dot:rgb(0_0_0/0.1)] active:cursor-grabbing dark:[--map-dot:rgb(255_255_255/0.09)]"
             :style="{
                 height: `${viewportHeight}px`,
-                backgroundImage:
-                    'radial-gradient(circle, var(--map-dot) 0.75px, transparent 0.9px)',
+                backgroundImage: isNew
+                    ? undefined
+                    : 'radial-gradient(circle, var(--map-dot) 0.75px, transparent 0.9px)',
                 backgroundSize: `${20 * scale}px ${20 * scale}px`,
                 backgroundPosition: `${offset.x}px ${offset.y}px`,
             }"
@@ -578,17 +786,19 @@ defineExpose({ fit });
             <div
                 ref="content"
                 class="absolute top-0 left-0 flex w-max origin-top-left items-stretch gap-[177px] px-6 pt-[18px] pb-[17px]"
+                :class="{ 'pt-6! pb-6!': isNew }"
                 :style="{
                     transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
                 }"
             >
                 <svg
                     class="pointer-events-none absolute top-0 left-0 overflow-visible"
+                    :class="{ 'z-10': isNew }"
                     :width="natural.width"
                     :height="natural.height"
                     aria-hidden="true"
                 >
-                    <g v-for="wire in wires" :key="wire.id">
+                    <g v-for="wire in drawn" :key="wire.id">
                         <path
                             :d="wire.d"
                             fill="none"
@@ -601,11 +811,13 @@ defineExpose({ fit });
                                     ? 'stroke-status-down'
                                     : wire.state === 'pending'
                                       ? 'animate-[dash-flow_1.4s_linear_infinite] stroke-status-deploying motion-reduce:animate-none'
-                                      : 'stroke-[#c4c4c4] dark:stroke-[#4a4a4a]',
+                                      : lit(wire)
+                                        ? 'stroke-dash-blue'
+                                        : 'stroke-(color:--light-c4) dark:stroke-(color:--dark-4a)',
                             ]"
                         />
                         <circle
-                            v-for="(p, i) in [wire.from, wire.to]"
+                            v-for="(p, i) in isNew ? [] : [wire.from, wire.to]"
                             :key="i"
                             :cx="p.x"
                             :cy="p.y"
@@ -619,11 +831,17 @@ defineExpose({ fit });
                     v-for="(column, c) in [left, right]"
                     :key="c"
                     class="flex w-[270px] flex-col gap-5"
+                    :class="{ 'justify-center': isNew }"
                 >
                     <div
                         v-for="group in column"
                         :key="group.id"
-                        class="relative flex grow flex-col justify-center rounded-[12px] border border-dashed border-[#d4d4d4] bg-black/[0.01] px-[20.5px] pt-[35px] pb-[15px] dark:border-[#343434] dark:bg-white/[0.01]"
+                        class="relative flex flex-col justify-center rounded-[12px] px-[20.5px] pt-[35px]"
+                        :class="
+                            isNew
+                                ? 'border-[0.5px] border-edge-tray bg-surface-tray pb-5'
+                                : 'grow border border-dashed border-(color:--light-d4) bg-black/[0.01] pb-[15px] dark:border-(color:--dark-34) dark:bg-white/[0.01]'
+                        "
                     >
                         <p
                             class="absolute top-2 left-[11px] flex items-center gap-1.5"
@@ -639,17 +857,13 @@ defineExpose({ fit });
                                 >{{ group.name }}</span
                             >
                             <span
-                                v-if="group.member"
-                                class="font-ui-mono text-[11px]/4 text-fg-tertiary"
-                                >{{ group.member.address }}</span
-                            >
-                            <span
                                 v-if="
                                     group.member && group.member.state !== 'up'
                                 "
-                                class="size-1.5 rounded-full"
-                                :class="memberDot[group.member.state]"
-                            />
+                                class="text-[12px]/4"
+                                :class="memberTone[group.member.state]"
+                                >{{ memberTitle(group) }}</span
+                            >
                         </p>
 
                         <div
@@ -658,6 +872,10 @@ defineExpose({ fit });
                             :ref="cardRef(node.id)"
                             data-map-item
                             class="w-[228px]"
+                            @pointerenter="pointed = node.id"
+                            @pointerleave="pointed = null"
+                            @focusin="pointed = node.id"
+                            @focusout="pointed = null"
                             :style="{ marginTop: gapBefore(group, i) }"
                         >
                             <DropdownMenu v-if="canManage">
@@ -668,12 +886,12 @@ defineExpose({ fit });
                                         class="cursor-pointer hover:border-edge-tile focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--ds-ring) data-[state=open]:border-edge-tile"
                                         :aria-label="
                                             $t('Options for :name', {
-                                                name: node.name,
+                                                name: nodeName(node),
                                             })
                                         "
                                     >
                                         <span
-                                            class="flex size-8 shrink-0 items-center justify-center rounded-[8px] border-[0.5px] border-[#e0e0e0] bg-[#f4f4f4] dark:border-[#383838] dark:bg-[#262626]"
+                                            class="flex size-8 shrink-0 items-center justify-center rounded-[8px] border-[0.5px] border-(color:--light-e0) bg-(color:--light-f4) dark:border-(color:--dark-38) dark:bg-(color:--dark-26)"
                                         >
                                             <BrandLogo
                                                 :name="nodeLogo(node)"
@@ -686,11 +904,12 @@ defineExpose({ fit });
                                         >
                                             <span
                                                 class="truncate text-[13px]/[18px] font-medium tracking-[-0.01em] text-fg-primary"
-                                                >{{ node.name }}</span
+                                                >{{ nodeName(node) }}</span
                                             >
                                             <span
-                                                class="truncate text-[12px]/4 tracking-[-0.005em] text-fg-tertiary"
-                                                >{{ sub(node) }}</span
+                                                class="truncate text-[12px]/4 tracking-[-0.005em]"
+                                                :class="cardTone(node)"
+                                                >{{ cardLine(node) }}</span
                                             >
                                         </span>
                                         <DatabaseBackup
@@ -703,19 +922,6 @@ defineExpose({ fit });
                                             "
                                             :stroke-width="1.75"
                                             :aria-label="dataLabel(node)"
-                                        />
-                                        <span
-                                            class="size-[7px] shrink-0 rounded-full"
-                                            :class="
-                                                node.state === 'deploying' &&
-                                                'animate-pulse'
-                                            "
-                                            :style="{
-                                                background:
-                                                    statusColours[node.state],
-                                                boxShadow: `0 0 4px color-mix(in srgb, ${statusColours[node.state]} 50%, transparent)`,
-                                            }"
-                                            :title="stateLabel(node)"
                                         />
                                     </button>
                                 </DropdownMenuTrigger>
@@ -749,7 +955,7 @@ defineExpose({ fit });
                                 :class="card"
                             >
                                 <span
-                                    class="flex size-8 shrink-0 items-center justify-center rounded-[8px] border-[0.5px] border-[#e0e0e0] bg-[#f4f4f4] dark:border-[#383838] dark:bg-[#262626]"
+                                    class="flex size-8 shrink-0 items-center justify-center rounded-[8px] border-[0.5px] border-(color:--light-e0) bg-(color:--light-f4) dark:border-(color:--dark-38) dark:bg-(color:--dark-26)"
                                 >
                                     <BrandLogo
                                         :name="nodeLogo(node)"
@@ -760,21 +966,14 @@ defineExpose({ fit });
                                 <span class="flex min-w-0 grow flex-col">
                                     <span
                                         class="truncate text-[13px]/[18px] font-medium tracking-[-0.01em] text-fg-primary"
-                                        >{{ node.name }}</span
+                                        >{{ nodeName(node) }}</span
                                     >
                                     <span
-                                        class="truncate text-[12px]/4 tracking-[-0.005em] text-fg-tertiary"
-                                        >{{ sub(node) }}</span
+                                        class="truncate text-[12px]/4 tracking-[-0.005em]"
+                                        :class="cardTone(node)"
+                                        >{{ cardLine(node) }}</span
                                     >
                                 </span>
-                                <span
-                                    class="size-[7px] shrink-0 rounded-full"
-                                    :style="{
-                                        background: statusColours[node.state],
-                                        boxShadow: `0 0 4px color-mix(in srgb, ${statusColours[node.state]} 50%, transparent)`,
-                                    }"
-                                    :title="stateLabel(node)"
-                                />
                             </component>
                         </div>
                     </div>
@@ -842,9 +1041,9 @@ defineExpose({ fit });
                 </div>
 
                 <span
-                    v-for="wire in wires.filter((w) => w.label)"
+                    v-for="wire in labelled"
                     :key="`label-${wire.id}`"
-                    class="pointer-events-none absolute -translate-y-1/2 rounded-[5px] border-[0.5px] border-edge-strong bg-white px-1.5 py-0.5 font-ui-mono text-[10.5px]/[14px] whitespace-nowrap dark:bg-[#191919]"
+                    class="pointer-events-none absolute z-10 -translate-y-1/2 rounded-[5px] border-[0.5px] border-edge-strong bg-white px-1.5 py-0.5 font-ui-mono text-[10.5px]/[14px] whitespace-nowrap dark:bg-(color:--dark-19)"
                     :class="[
                         wire.state === 'failed'
                             ? 'text-status-down'
@@ -860,5 +1059,5 @@ defineExpose({ fit });
                 >
             </div>
         </div>
-    </section>
+    </DashTray>
 </template>

@@ -45,6 +45,10 @@ return [
     'base_dir_since' => env('DAEMON_BASE_DIR_SINCE', '0.1.1-pre.45'),
     'resolve_ref_since' => env('DAEMON_RESOLVE_REF_SINCE', '0.1.1-pre.45'),
     'site_options_since' => env('DAEMON_SITE_OPTIONS_SINCE', '0.1.1-pre.46'),
+    // Paths on an app's domain that other apps on the machine answer (paths on
+    // the site_options job). An older daemon ignores them without an error, so
+    // none are sent to one and its site settings don't offer them.
+    'site_paths_since' => env('DAEMON_SITE_PATHS_SINCE', '0.1.1-pre.68'),
     'traffic_since' => env('DAEMON_TRAFFIC_SINCE', '0.1.1-pre.46'),
     // Traffic for the sites the machine's own nginx and Apache configs serve,
     // and response times for one of them on request.
@@ -60,6 +64,11 @@ return [
     // post-deploy commands, the shared network, health start periods,
     // installing Docker and reading a repository on any git host.
     'deploy_build_since' => env('DAEMON_DEPLOY_BUILD_SINCE', '0.1.1-pre.51'),
+    // Stopping the live version of an app that writes to a volume before a
+    // new one starts on the same files, unless its deploys say `overlap`
+    // (serveroshq/daemon#103). Older daemons always run both, so nothing is
+    // refused by this: it only decides what the app's page says will happen.
+    'overlap_since' => env('DAEMON_OVERLAP_SINCE', '0.1.1-pre.70'),
     // Running an app as several copies behind its proxy (the scale job, and
     // replicas on deploys). Unset until a daemon release carries it: no
     // machine is sent a scale job, and apps have no Scaling tab.
@@ -99,6 +108,12 @@ return [
     // backups left both good ones on the machine. Set empty, machines keep
     // 7 and the number can't be changed.
     'backup_keep_since' => env('DAEMON_BACKUP_KEEP_SINCE', '0.1.1-pre.59'),
+    // How many backups of each service an S3 destination keeps
+    // (destination_keep on backup_to): the first daemon release with
+    // serveroshq/daemon#81, v0.1.1-pre.66. An older daemon ignores it and
+    // removes nothing there, so it isn't sent one. Set empty, no number can
+    // be chosen and nothing at a destination is removed.
+    'destination_keep_since' => env('DAEMON_DESTINATION_KEEP_SINCE', '0.1.1-pre.66'),
     // The first daemon release that says deploy_secrets in its hello
     // (serveroshq/daemon#51): v0.1.1-pre.59. A machine at or past it whose
     // hello still lacks deploy_secrets went through a gateway that drops it,

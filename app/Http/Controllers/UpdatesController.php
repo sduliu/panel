@@ -43,12 +43,13 @@ class UpdatesController extends Controller
             ->whereIn('state', ['queued', 'running'])->where('updated_at', '>=', now()->subMinutes(DaemonJob::STALE_AFTER_MINUTES))
             ->pluck('machine_id')->unique()->values();
         $packages = self::packages($machines, $rows, $findings);
+        $asked = is_string($request->query('package')) ? $request->query('package') : null;
 
         return Inertia::render('workspace/Updates', [
             'workspace' => $workspace->toPageProps(),
             'summary' => self::summary($machines, $rows),
             'security' => self::security($rows, $findings, $machines),
-            'machines' => $machines->map(fn (Machine $machine) => self::machine($machine))->values()->all(),
+            'machines' => $machines->map(fn (Machine $machine) => self::machine($machine, $rows->where('machine_id', $machine->id)))->values()->all(),
             'packages' => $packages,
             'checking' => $checking->all(),
             'rollouts' => PackageRollout::query()->where('workspace_id', $workspace->id)->with('creator:id,name')
@@ -59,8 +60,35 @@ class UpdatesController extends Controller
                 ->filter(fn (array $tag) => $tag['machineIds'] !== [])->values()->all(),
             'containers' => ImageUpdates::present($machines),
             'commandsEnabled' => (bool) config('daemon.commands_enabled'),
-            'view' => in_array($request->query('view'), ['packages', 'machines', 'containers', 'rollouts'], true) ? $request->query('view') : null,
+            'view' => in_array($request->query('view'), ['packages', 'machines', 'containers', 'rollouts'], true) ? $request->query('view') : ($asked === null ? null : 'packages'),
+            'focus' => $asked === null ? null : self::focus($asked, $findings),
         ]);
+    }
+
+    /**
+     * The package a link asked about (?package=openssl): its open vulnerabilities and the machines that
+     * have them. Null once it's fixed everywhere.
+     *
+     * @param  Collection<int, MachineVulnerability>  $findings
+     * @return array{package: string, packages: list<string>, fixes: array<string, mixed>|null, machines: list<array{id: int, installed: string|null, fixedBy: string|null}>}|null
+     */
+    private static function focus(string $package, Collection $findings): ?array
+    {
+        $found = $findings->where('source', $package);
+        if ($found->isEmpty()) {
+            return null;
+        }
+
+        return [
+            'package' => $package,
+            'packages' => array_values($found->flatMap(fn (MachineVulnerability $f) => [$f->source, ...($f->packages ?? [])])->unique()->all()),
+            'fixes' => self::fixes(array_values($found->pluck('vulnerability')->unique('id')->all())),
+            'machines' => array_values($found->groupBy('machine_id')->map(fn (Collection $on) => [
+                'id' => $on->firstOrFail()->machine_id,
+                'installed' => $on->firstOrFail()->installed,
+                'fixedBy' => $on->pluck('fixed_by')->filter()->first(),
+            ])->all()),
+        ];
     }
 
     /**
@@ -177,13 +205,17 @@ class UpdatesController extends Controller
         ];
     }
 
-    /** @return array<string, mixed> */
-    private static function machine(Machine $machine): array
+    /**
+     * @param  Collection<int, MachinePackageUpdate>  $rows
+     * @return array<string, mixed>
+     */
+    private static function machine(Machine $machine, Collection $rows): array
     {
         return [
             'id' => $machine->id,
             'name' => $machine->name,
             'provider' => $machine->provider,
+            'iconUrl' => $machine->iconUrl(),
             'ip' => $machine->ip_address,
             'os' => PackageUpdates::osName($machine),
             'release' => PackageUpdates::releaseKey($machine),
@@ -191,7 +223,8 @@ class UpdatesController extends Controller
             'connection' => MachineResource::connection($machine),
             'tagIds' => $machine->tagIds(),
             'updates' => $machine->updates_count,
-            'security' => $machine->security_updates_count,
+            // An older daemon lists only some of its updates but counts them all, so the larger is right.
+            'security' => max($machine->security_updates_count, $rows->where('security', true)->unique('name')->count()),
             'rebootRequired' => $machine->needsReboot(),
             'staleServices' => StaleServices::count($machine),
             'checkedAt' => $machine->updates_checked_at?->toIso8601String(),

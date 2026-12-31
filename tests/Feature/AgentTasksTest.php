@@ -1,11 +1,13 @@
 <?php
 
 use App\Enums\Plan;
+use App\Mcp\Scopes;
 use App\Models\AgentQueued;
 use App\Models\AgentTask;
 use App\Models\DaemonJob;
 use App\Models\Machine;
 use App\Models\MachineSample;
+use App\Models\McpToken;
 use App\Models\ProjectEnvironment;
 use App\Models\ProjectNode;
 use App\Models\User;
@@ -97,6 +99,19 @@ test('the Agents page is hidden unless the preview is on', function () {
     config()->set('serveros.agents', false);
 
     $this->actingAs($workspace->owner)->get(agentsUrl($workspace))->assertNotFound();
+});
+
+test('the sidebar lists Agents only once the workspace has an agent task', function () {
+    [$workspace, $machine] = agentTaskWorkspace();
+    $inUse = fn () => $this->actingAs($workspace->owner)->get($workspace->url().'/machines')->viewData('page')['props']['navInUse']['agents'];
+
+    expect($inUse())->toBeFalse();
+
+    $this->actingAs($workspace->owner)->post(agentsUrl($workspace), agentTaskInput($machine))->assertRedirect();
+    expect($inUse())->toBeTrue();
+
+    config()->set('serveros.agents', false);
+    expect($inUse())->toBeFalse();
 });
 
 test('a task starts its agents side by side, each on its own branch, and stays off the Workflows page', function () {
@@ -649,4 +664,28 @@ test('a task on an empty repository, or a branch that isn’t there, is refused 
         ->assertSessionHasErrors(['prompt' => 'acme/shop has no branch called nope.']);
 
     expect(AgentTask::query()->count())->toBe(0)->and(DaemonJob::query()->count())->toBe(0);
+});
+
+test('why an agent failed is shown in the lists only to people who manage machines, as on the task itself', function () {
+    [$workspace, $machine] = agentTaskWorkspace();
+    $viewer = User::factory()->create();
+    $workspace->members()->attach($viewer, ['role' => 'viewer']);
+    $this->actingAs($workspace->owner)->post(agentsUrl($workspace), agentTaskInput($machine, ['agents' => 1]))->assertRedirect();
+    $task = AgentTask::query()->sole();
+    $run = $task->runs()->sole();
+    $why = 'postgres://shop:secret@db refused the connection';
+    $run->forceFill(['state' => 'failed', 'finished_at' => now(), 'steps' => ['agent' => ['state' => 'failed', 'message' => $why]]])->save();
+
+    foreach (['' => 'tasks.0.agents.0', "/{$task->id}" => 'tasks.0.agents.0'] as $path => $agent) {
+        $this->actingAs($viewer)->get(agentsUrl($workspace, $path))
+            ->assertInertia(fn (Assert $page) => $page->where("{$agent}.state", 'failed')->where("{$agent}.message", null))
+            ->assertDontSee('shop:secret', false);
+        $this->actingAs($workspace->owner)->get(agentsUrl($workspace, $path))
+            ->assertInertia(fn (Assert $page) => $page->where("{$agent}.message", $why));
+    }
+
+    [, $theirs] = McpToken::issueKey($workspace, $viewer, 'Viewer', [Scopes::READ]);
+    [, $owners] = McpToken::issueKey($workspace, $workspace->owner, 'Owner', [Scopes::READ]);
+    expect(mcpCall($workspace, $theirs, 'list_agent_tasks')['data']['tasks'][0]['agents'][0])->toMatchArray(['state' => 'failed', 'message' => null])
+        ->and(mcpCall($workspace, $owners, 'list_agent_tasks')['data']['tasks'][0]['agents'][0]['message'])->toBe($why);
 });

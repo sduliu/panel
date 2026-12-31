@@ -21,6 +21,8 @@ final readonly class ChatAlert
         'service.crash_loop' => 'service',
         'deploy.failed' => 'deploy',
         'backup.failed' => 'backup',
+        'backup.late' => 'backups',
+        'chart.over' => 'alert',
     ];
 
     /** The event that says each thread is fixed. */
@@ -32,6 +34,8 @@ final readonly class ChatAlert
         'service.up' => 'service',
         'deploy.recovered' => 'deploy',
         'backup.recovered' => 'backup',
+        'backup.caught_up' => 'backups',
+        'chart.ok' => 'alert',
     ];
 
     public const string DEPLOY_NOTICE = 'deploy.finished';
@@ -105,7 +109,8 @@ final readonly class ChatAlert
 
         return match ($kind) {
             'monitor' => ($id = $this->monitorId()) === null ? null : "monitor:{$id}",
-            'machine', 'memory', 'cpu' => $machine === null ? null : "{$kind}:{$machine}",
+            'alert' => is_int($id = $this->extra['alert']['id'] ?? null) ? "alert:{$id}" : null,
+            'machine', 'memory', 'cpu', 'backups' => $machine === null ? null : "{$kind}:{$machine}",
             'service' => $machine === null || ($key = $this->serviceKey()) === null ? null : "service:{$machine}:{$key}",
             'deploy', 'backup' => $machine === null || ! is_string($this->extra['service'] ?? null) ? null : "{$kind}:{$machine}:{$this->extra['service']}",
             default => null,
