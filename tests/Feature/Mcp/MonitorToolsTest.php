@@ -11,6 +11,7 @@ use App\Models\MonitorCheck;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\Monitors\HostResolver;
+use App\Support\ServiceWebsites\TailscaleNetwork;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
@@ -519,4 +520,44 @@ test('the call log never keeps an alert webhook address', function () {
     $logged = McpToolCall::query()->whereIn('tool', ['update_alert_settings', 'send_test_alert'])->pluck('arguments')->all();
     expect($logged)->toBe([['webhook' => '[hidden]'], ['webhook' => '[hidden]']])
         ->and(json_encode(McpToolCall::query()->pluck('arguments')))->not->toContain('webhooks/1/token')->not->toContain('T/B/x');
+});
+
+test('create_monitor supports probe_machine for unmanaged Tailscale targets without probing from the panel', function () {
+    config()->set('serveros.edition', 'self-hosted');
+    [$workspace, $key] = monitorToolsSetup();
+    $probe = monitorToolsMachine($workspace, 'gcp-tokyo');
+    Http::fake();
+
+    TailscaleNetwork::receive($probe, [
+        'at' => now()->timestamp,
+        'nodes' => [
+            ['id' => 'self', 'name' => 'gcp-tokyo', 'dns' => 'gcp.tail123.ts.net', 'owner' => 'u@example.org', 'os' => 'linux', 'ips' => ['100.70.0.2'], 'online' => true, 'lastSeen' => null, 'subnets' => [], 'version' => '1.80.0'],
+            ['id' => 'haos', 'name' => 'homeassistant', 'dns' => 'homeassistant.tail123.ts.net', 'owner' => 'u@example.org', 'os' => 'linux', 'ips' => ['100.70.0.5'], 'online' => true, 'lastSeen' => null, 'subnets' => [], 'version' => null],
+        ],
+    ]);
+
+    $created = mcpCall($workspace, $key, 'create_monitor', [
+        'url' => 'https://homeassistant.tail123.ts.net/',
+        'probe_machine' => 'gcp-tokyo',
+    ]);
+    expect($created['error'])->toBeFalse()
+        ->and($created['data']['monitor'])->toMatchArray([
+            'name' => 'homeassistant.tail123.ts.net',
+            'type' => 'http',
+            'target' => 'https://homeassistant.tail123.ts.net',
+            'intervalSeconds' => 300,
+        ])
+        ->and($created['data']['note'])->toContain('across Tailscale every 5 minutes');
+
+    $monitor = Monitor::query()->sole();
+    expect($monitor->machine_id)->toBeNull()
+        ->and($monitor->local_machine_uid)->toBeNull()
+        ->and($monitor->probe_machine_uid)->toBe($probe->uid)
+        ->and($monitor->timeout_seconds)->toBe(5)
+        ->and($monitor->isLocal())->toBeTrue();
+
+    expect(mcpCall($workspace, $key, 'check_monitor_now', ['monitor' => $monitor->id])['text'])
+        ->toContain('across Tailscale every five minutes');
+    expect(mcpCall($workspace, $key, 'create_monitor', ['url' => 'http://169.254.169.254/', 'probe_machine' => 'gcp-tokyo'])['error'])->toBeTrue();
+    Http::assertNothingSent();
 });

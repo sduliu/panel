@@ -55,7 +55,7 @@ class MonitorSettings
             'machine_id' => ['nullable', 'integer', Rule::exists('machines', 'id')->where('workspace_id', $workspace->id)],
             'alerts' => ['required', 'boolean'],
             'local' => ['sometimes', 'boolean'],
-            'probe_id' => ['sometimes', 'integer', 'min:1'],
+            'probe_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
         ], [
             'url.url' => 'Enter a full address, starting with http:// or https://.',
             'host.regex' => 'Enter a hostname or an IP address.',
@@ -69,8 +69,17 @@ class MonitorSettings
         $local = $current?->isLocal() ?? (bool) ($data['local'] ?? false);
         $uid = null;
         $probe = $current?->probe_machine_uid;
-        if (isset($data['probe_id']) && (! $local || $current !== null)) {
-            throw ValidationException::withMessages(['probe_id' => __('Select a different Tailscale machine.')]);
+        if (isset($data['probe_id'])) {
+            if (! $local) {
+                throw ValidationException::withMessages(['probe_id' => __('Select a different Tailscale machine.')]);
+            }
+            if ($current !== null) {
+                $sameProbe = $current->probe_machine_uid !== null
+                    && $workspace->machines()->whereKey((int) $data['probe_id'])->where('uid', $current->probe_machine_uid)->exists();
+                if (! $sameProbe) {
+                    throw ValidationException::withMessages(['probe_id' => __('Select a different Tailscale machine.')]);
+                }
+            }
         }
         if ($local) {
             $address = $http ? WebsiteAddress::parse((string) $data['url']) : null;
@@ -81,12 +90,14 @@ class MonitorSettings
             }
             $data['url'] = $address->url;
             if ($current !== null) {
-                if ($current->url !== $address->url || (int) $current->machine_id !== (int) ($data['machine_id'] ?? null)) {
+                $currentMachineId = $current->machine_id !== null ? (int) $current->machine_id : null;
+                $inputMachineId = isset($data['machine_id']) ? (int) $data['machine_id'] : null;
+                if ($current->url !== $address->url || $currentMachineId !== $inputMachineId) {
                     throw ValidationException::withMessages(['url' => __('Select a private address discovered on this machine.')]);
                 }
                 $uid = $current->local_machine_uid;
-            } else {
-                $machine = $workspace->countedMachines()->whereNull('disconnected_at')->whereKey($data['machine_id'] ?? null)->first();
+            } elseif (($data['machine_id'] ?? null) !== null) {
+                $machine = $workspace->countedMachines()->whereNull('disconnected_at')->whereKey($data['machine_id'])->first();
                 if (! $machine?->uid || ! MachinePolicies::for($machine)->discovery
                     || ! ((new ServiceWebsites($machine))->directory()[$address->url]['link']['localCheck'] ?? false)) {
                     throw ValidationException::withMessages(['url' => __('Select a private address discovered on this machine.')]);
@@ -100,6 +111,19 @@ class MonitorSettings
                     }
                     $probe = $network->machines[$source]->uid;
                 }
+            } else {
+                if (! isset($data['probe_id'])) {
+                    throw ValidationException::withMessages(['probe_id' => __('Select a different Tailscale machine.')]);
+                }
+                $network = new TailscaleNetwork($workspace);
+                $source = (int) $data['probe_id'];
+                if (! isset($network->machines[$source])) {
+                    throw ValidationException::withMessages(['probe_id' => __('Select a different Tailscale machine.')]);
+                }
+                if (! $network->tailnetPeer($source, $address->url)) {
+                    throw ValidationException::withMessages(['url' => __('Select a Tailscale address reported by this probe machine.')]);
+                }
+                $probe = $network->machines[$source]->uid;
             }
         }
         $host = $http ? (string) parse_url((string) $data['url'], PHP_URL_HOST) : (string) $data['host'];

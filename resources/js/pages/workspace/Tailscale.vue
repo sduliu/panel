@@ -6,6 +6,7 @@ import {
     Copy,
     Download,
     ExternalLink,
+    Plus,
     RefreshCw,
 } from '@lucide/vue';
 import { trans } from 'laravel-vue-i18n';
@@ -15,7 +16,8 @@ import {
     PopoverRoot,
     PopoverTrigger,
 } from 'reka-ui';
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import InputError from '@/components/InputError.vue';
 import DashButton from '@/components/dash/DashButton.vue';
 import DashCheckbox from '@/components/dash/DashCheckbox.vue';
 import DashTable from '@/components/dash/DashTable.vue';
@@ -26,7 +28,14 @@ import FilterPills from '@/components/dash/FilterPills.vue';
 import SearchWell from '@/components/dash/SearchWell.vue';
 import StatusBadge from '@/components/dash/StatusBadge.vue';
 import ToolbarButton from '@/components/dash/ToolbarButton.vue';
+import { answerError, sendJson } from '@/components/integrations/cloudflare';
 import { ms, statusLook } from '@/components/monitors/monitors';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogTitle,
+} from '@/components/ui/dialog';
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -34,6 +43,9 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
+import { SelectMenu } from '@/components/ui/select';
+import type { SelectMenuOption } from '@/components/ui/select';
 import {
     nextSortState,
     sortItems,
@@ -78,7 +90,7 @@ type Probe = {
 };
 type Target = Omit<Website, 'monitor'> & {
     name: string;
-    machineId: number;
+    machineId: number | null;
     machineName: string;
     probes: Probe[];
 };
@@ -307,6 +319,127 @@ function refresh() {
             refreshing.value = false;
         },
     });
+}
+
+const addOpen = ref(false);
+const addBusy = ref(false);
+const addProbeId = ref<number | null>(null);
+const addDeviceId = ref<string | null>(null);
+const addUrl = ref('');
+const addName = ref('');
+const addNameTouched = ref(false);
+const addErrors = ref<{
+    probe_id?: string;
+    url?: string;
+    name?: string;
+    general?: string;
+}>({});
+const addProbeOptions = computed<SelectMenuOption<number>[]>(() =>
+    props.sources.map((item) => ({ value: item.id, label: item.name })),
+);
+const unmanagedDevices = computed(() =>
+    props.devices.filter(
+        (d) =>
+            d.machineId === null &&
+            ((d.dns && d.dns.endsWith('.ts.net')) || d.ips.length > 0),
+    ),
+);
+const addDeviceOptions = computed<SelectMenuOption<string | null>[]>(() => [
+    { value: null, label: trans('Custom URL') },
+    ...unmanagedDevices.value.map((d) => ({
+        value: d.id,
+        label: d.dns ? `${d.name} (${d.dns})` : d.name,
+    })),
+]);
+function suggestAddName(): void {
+    if (addNameTouched.value) return;
+    const probeName = props.sources.find(
+        (item) => item.id === addProbeId.value,
+    )?.name;
+    const device = unmanagedDevices.value.find(
+        (item) => item.id === addDeviceId.value,
+    );
+    let label = device?.name ?? '';
+    if (!label && addUrl.value) {
+        try {
+            label = new URL(addUrl.value).hostname;
+        } catch {
+            label = '';
+        }
+    }
+    if (!label) {
+        addName.value = '';
+        return;
+    }
+    addName.value = Array.from(probeName ? `${probeName} · ${label}` : label)
+        .slice(0, 80)
+        .join('');
+}
+watch(addOpen, (isOpen) => {
+    if (!isOpen) return;
+    addErrors.value = {};
+    addProbeId.value = source.value?.id ?? props.sources[0]?.id ?? null;
+    addDeviceId.value = null;
+    addUrl.value = '';
+    addName.value = '';
+    addNameTouched.value = false;
+});
+watch(addDeviceId, (id) => {
+    const device = unmanagedDevices.value.find((item) => item.id === id);
+    if (!device) return;
+    addUrl.value =
+        device.dns && device.dns.endsWith('.ts.net')
+            ? `https://${device.dns}`
+            : `http://${device.ips[0]}`;
+    suggestAddName();
+});
+watch([addProbeId, addUrl], suggestAddName);
+async function submitAdd(): Promise<void> {
+    if (addBusy.value || !addProbeId.value) return;
+    addBusy.value = true;
+    addErrors.value = {};
+    try {
+        const answer = await sendJson<{ monitor: WebsiteMonitor }>(
+            'POST',
+            workspacePath('/monitors'),
+            {
+                name: Array.from(addName.value.trim()).slice(0, 80).join(''),
+                type: 'http',
+                url: addUrl.value.trim(),
+                local: true,
+                probe_id: addProbeId.value,
+                interval: 300,
+                timeout: 5,
+                alerts: true,
+            },
+        );
+        if (answer.ok) {
+            sourceId.value = addProbeId.value;
+            addOpen.value = false;
+            router.reload({ only: ['targets', 'websiteMonitorSettings'] });
+        } else {
+            const fields = answer.data?.errors ?? {};
+            addErrors.value = {
+                probe_id: fields.probe_id?.[0],
+                url: fields.url?.[0],
+                name: fields.name?.[0],
+            };
+            if (
+                !addErrors.value.probe_id &&
+                !addErrors.value.url &&
+                !addErrors.value.name
+            ) {
+                addErrors.value.general = answerError(
+                    answer,
+                    trans('Could not add monitor.'),
+                );
+            }
+        }
+    } catch {
+        addErrors.value.general = trans('Could not add monitor.');
+    } finally {
+        addBusy.value = false;
+    }
 }
 let timer: ReturnType<typeof setInterval>;
 onMounted(() => {
@@ -583,6 +716,15 @@ onBeforeUnmount(() => clearInterval(timer));
                     />
                     <span>{{ $t('Monitored') }}</span>
                 </label>
+                <DashButton
+                    v-if="
+                        props.sources.length && websiteMonitorSettings.canCreate
+                    "
+                    size="sm"
+                    :icon="Plus"
+                    :label="$t('Add monitor')"
+                    @click="addOpen = true"
+                />
             </div>
             <p class="text-xs text-fg-muted">
                 {{ $t('Checked across Tailscale every 5 minutes.') }}
@@ -637,7 +779,13 @@ onBeforeUnmount(() => clearInterval(timer));
                 </template>
                 <DashTr
                     v-for="row in checks"
-                    :key="row.id + ':' + row.machineId + ':' + row.url"
+                    :key="
+                        row.id +
+                        ':' +
+                        (row.machineId ?? 'tailnet') +
+                        ':' +
+                        row.url
+                    "
                 >
                     <DashTd first :height="64"
                         ><div class="flex min-w-0 flex-col gap-0.5">
@@ -700,7 +848,7 @@ onBeforeUnmount(() => clearInterval(timer));
             </DashTable>
             <p v-else class="py-12 text-center text-sm text-fg-muted">
                 {{
-                    sources.length
+                    props.sources.length
                         ? $t('No matching websites.')
                         : $t(
                               'Two machines with Tailscale and a private website are required.',
@@ -709,4 +857,105 @@ onBeforeUnmount(() => clearInterval(timer));
             </p>
         </template>
     </WorkspacePage>
+    <Dialog v-model:open="addOpen">
+        <DialogContent
+            class="workspace-panel ds-modal max-h-[90dvh] gap-0 overflow-y-auto p-0 font-ui text-foreground sm:max-w-lg"
+        >
+            <form class="flex flex-col" @submit.prevent="submitAdd">
+                <div class="flex flex-col gap-1 px-5 pt-5">
+                    <DialogTitle class="text-base/6 font-semibold">
+                        {{ $t('Add monitor') }}
+                    </DialogTitle>
+                    <DialogDescription
+                        class="text-[13px]/5 text-(--ds-text-muted)"
+                    >
+                        {{ $t('Checked across Tailscale every 5 minutes.') }}
+                    </DialogDescription>
+                </div>
+                <div class="flex flex-col gap-4 p-5">
+                    <div class="flex flex-col gap-1.5">
+                        <label
+                            for="tailscale-probe"
+                            class="text-[13px]/5 font-medium text-(--ds-text-muted)"
+                            >{{ $t('Probe machine') }}</label
+                        >
+                        <SelectMenu
+                            id="tailscale-probe"
+                            v-model="addProbeId"
+                            :options="addProbeOptions"
+                            class="ds-raised-button h-9 text-[13px]"
+                        />
+                        <InputError :message="addErrors.probe_id" />
+                    </div>
+                    <div
+                        v-if="unmanagedDevices.length"
+                        class="flex flex-col gap-1.5"
+                    >
+                        <label
+                            for="tailscale-device"
+                            class="text-[13px]/5 font-medium text-(--ds-text-muted)"
+                            >{{ $t('Tailscale device') }}</label
+                        >
+                        <SelectMenu
+                            id="tailscale-device"
+                            v-model="addDeviceId"
+                            :options="addDeviceOptions"
+                            class="ds-raised-button h-9 text-[13px]"
+                        />
+                    </div>
+                    <div class="flex flex-col gap-1.5">
+                        <label
+                            for="tailscale-url"
+                            class="text-[13px]/5 font-medium text-(--ds-text-muted)"
+                            >{{ $t('URL') }}</label
+                        >
+                        <Input
+                            id="tailscale-url"
+                            v-model="addUrl"
+                            type="url"
+                            inputmode="url"
+                            placeholder="https://homeassistant.tail123456.ts.net"
+                            autocomplete="off"
+                            spellcheck="false"
+                            class="font-ui-mono text-[13px]"
+                            required
+                        />
+                        <InputError :message="addErrors.url" />
+                    </div>
+                    <div class="flex flex-col gap-1.5">
+                        <label
+                            for="tailscale-name"
+                            class="text-[13px]/5 font-medium text-(--ds-text-muted)"
+                            >{{ $t('Name') }}</label
+                        >
+                        <Input
+                            id="tailscale-name"
+                            v-model="addName"
+                            maxlength="80"
+                            placeholder="Home Assistant"
+                            autocomplete="off"
+                            required
+                            @input="addNameTouched = true"
+                        />
+                        <InputError :message="addErrors.name" />
+                    </div>
+                    <InputError :message="addErrors.general" />
+                </div>
+                <div
+                    class="flex items-center justify-end gap-2 border-t border-(--ds-border) px-4 py-3"
+                >
+                    <DashButton
+                        :label="$t('Cancel')"
+                        @click="addOpen = false"
+                    />
+                    <DashButton
+                        type="submit"
+                        variant="primary"
+                        :loading="addBusy"
+                        :label="addBusy ? $t('Saving…') : $t('Add monitor')"
+                    />
+                </div>
+            </form>
+        </DialogContent>
+    </Dialog>
 </template>

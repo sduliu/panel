@@ -135,7 +135,7 @@ class Monitor extends Model
 
     public function isLocal(): bool
     {
-        return $this->local_machine_uid !== null;
+        return $this->local_machine_uid !== null || $this->probe_machine_uid !== null;
     }
 
     public function recordDay(bool $ok, ?int $ms, ?CarbonInterface $at = null): void
