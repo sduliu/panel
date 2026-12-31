@@ -132,7 +132,7 @@ final class WebsiteIconFetcher
                 $response = Http::connectTimeout(2)->timeout(4)->withoutRedirecting()
                     ->withHeaders(['Range' => 'bytes=0-'.(self::MAX_BYTES - 1), 'Accept-Encoding' => 'identity'])
                     ->withOptions([
-                        'proxy' => ['no' => ['*']],
+                        ...HostResolver::NO_PROXY,
                         'decode_content' => false,
                         'curl' => [CURLOPT_RESOLVE => [trim($host, '[]').":{$port}:{$ip}"]],
                         'progress' => static fn ($total, $bytes) => $total > self::MAX_BYTES || $bytes > self::MAX_BYTES,
