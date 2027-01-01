@@ -1134,6 +1134,7 @@ async function moveDomain(): Promise<void> {
                 wildcard: moveWildcard.value,
                 others: moveOthers.value,
                 move_settings: moveSettings.value && movingAway.value,
+                ...(props.address?.sharesPorts ? { share_ports: true } : {}),
             }),
             'application/json',
         );
@@ -2395,6 +2396,16 @@ onBeforeUnmount(() => {
                         {{ $t('to the new domain.') }}</span
                     >
                 </label>
+                <p
+                    v-if="address?.sharesPorts"
+                    class="text-[13px]/5 text-fg-secondary"
+                >
+                    {{
+                        $t(
+                            'Your ServerOS panel is on this server too, so ServerOS sets the two up to share it first. The panel goes offline for a moment, then this carries on by itself. This only happens once.',
+                        )
+                    }}
+                </p>
                 <InputError :message="moveError ?? undefined" />
                 <div class="flex justify-end gap-2">
                     <AppButton size="sm" @click="moving = false">

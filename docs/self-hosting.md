@@ -228,6 +228,40 @@ The machine's proxy then answers each app's domain over plain HTTP, since Cloudf
 
 This needs the daemon at v0.1.1-pre.37 or later on the machine, with Caddy as its proxy (the default) or nginx.
 
+### On the same server as your apps
+
+After an install the panel has ports 80 and 443 to itself. An app you deploy on that server needs them too for an address, so the two share them.
+
+The panel sets this up when you need it. Connect the server to its own panel (Machines › Connect machine), then deploy an app with an address there. The deploy dialog says that the panel is on this server too. The panel goes offline for a moment while it moves, and the deploy waits, then carries on by itself. It only happens once, and it takes an install admin's deploy to start it.
+
+You can also run it on the server yourself:
+
+```sh
+sudo serveros-panel share-ports
+```
+
+It installs [Caddy](https://caddyserver.com) on the server and puts it in front of the panel and your apps. The panel moves to a port that only the server can reach, and its certificates move with it. If anything goes wrong, the panel goes back to how it was.
+
+It changes these:
+
+| What                                   | Now                                                                     |
+| -------------------------------------- | ----------------------------------------------------------------------- |
+| `/etc/caddy/Caddyfile`                 | Reads the panel's site and your apps' sites. ServerOS writes this file. |
+| `/etc/caddy/serveros-panel.caddy`      | The panel's site.                                                       |
+| `/etc/caddy/serveros.d`                | One file for each app with an address, as on any other machine.         |
+| `SERVEROS_FRONT=caddy` in `.env`       | The panel is behind the server's own Caddy.                             |
+| `HTTP_PORT` and `HTTPS_PORT` in `.env` | `127.0.0.1` ports, `18080` and `18443` if they're free.                 |
+| ufw or firewalld, if one is on         | Ports 80 and 443 are allowed.                                           |
+
+Good to know:
+
+- An app can't have the panel's own address, or one the panel answers on itself, like a workspace's old one (`acme.panel.example.com`). Any other name is fine, under the panel's too.
+- It isn't for a panel behind a Cloudflare Tunnel (ports 80 and 443 are free there already), one bound to a single address with `bind`, or one with ports or Caddy options of its own in `.env`.
+- It won't touch an `/etc/caddy/Caddyfile` with your own sites in it.
+- It needs systemd, and apt unless Caddy is installed already.
+
+To give the ports back to the panel, run `sudo serveros-panel share-ports off`. The addresses of apps on this server stop working until you share the ports again.
+
 ### On a home network without a domain
 
 A panel on your own network, like a homelab server on `192.168.1.20`, can't get certificates from Let's Encrypt, which checks the name from the internet. It can run on Caddy's own certificates instead:
@@ -665,6 +699,7 @@ On a plain server, back up the same three things yourself: the database (`pg_dum
 serveros-panel status            # what's running
 serveros-panel logs web          # follow one container's logs
 serveros-panel artisan about     # an artisan command in the panel
+serveros-panel share-ports       # let apps on this server have addresses too
 serveros-panel restart
 ```
 
@@ -677,6 +712,7 @@ The scheduler checks in every minute and queues a small job to check the worker.
 Run `serveros-panel artisan panel:check-health` to check manually.
 
 - **The browser says the certificate is wrong, or the page won't load.** Check both DNS records point at the server, and that ports 80 and 443 are open: Let's Encrypt checks the name from the internet before it gives a certificate. `serveros-panel logs web` says what it tried.
+- **The panel doesn't load since it shares its ports with your apps.** `systemctl status caddy` and `journalctl -u caddy` say why. `sudo serveros-panel share-ports off` puts the panel back on ports 80 and 443. What the panel did by itself is in `/var/log/serveros-panel-update.log`.
 - **Machines won't connect.** Port 8443 must be open, and `serveros-panel logs gateway` should show the gateway listening. The install command only works for 15 minutes: make a new one if it's older.
 - **Emails don't arrive.** See [Email](#email); until it's set up, they're only in the log.
 - **"no configuration file provided: not found" when starting ServerOS.** If Docker was installed as a snap (`snap install docker`), snap confinement prevents Docker Compose from reading files in `/opt/serveros`. Either uninstall the snap and install Docker from [Docker's repository](https://get.docker.com) (or `apt`), or install ServerOS into a non-hidden directory under your home folder with `--dir=/home/username/serveros`.
@@ -685,7 +721,9 @@ Run `serveros-panel artisan panel:check-health` to check manually.
 
 Each workspace opens at a path on the panel's domain: `https://panel.example.com/acme`, `https://panel.example.com/acme/machines` and so on. Account pages (sign in, `/dashboard`, `/workspaces`, `/settings/profile`) are on the same domain, so workspace names can't be words the panel uses itself, like `login` or `settings`.
 
-To open workspaces on another name, set `DASHBOARD_DOMAIN` in `.env`, like `DASHBOARD_DOMAIN=cloud.example.com`, point that name at the server too, and if it's under the panel's domain set `SESSION_DOMAIN=.example.com` so signing in carries over. ServerOS on serveros.com uses `cloud.serveros.com`.
+To open workspaces on another name, set `DASHBOARD_DOMAIN` in `.env`, like `DASHBOARD_DOMAIN=cloud.example.com`, and point that name at the server too. Signing in carries over by itself to a name under the panel's. For one beside it (the panel on `panel.example.com`, workspaces on `cloud.example.com`), set `SESSION_DOMAIN=.example.com` too. ServerOS on serveros.com uses `cloud.serveros.com`.
+
+The panel's sign-in cookie stays on the panel's own address, so an app on `blog.panel.example.com` never gets it. With `DASHBOARD_DOMAIN` it has to go to every name under the one they share, so don't put apps you don't trust there.
 
 Installs from before this change opened each workspace on its own subdomain (`acme.panel.example.com`). Those addresses still work if you keep the `*.panel.example.com` DNS record: they redirect to the new address, keeping the path, and AI apps connected to `https://acme.panel.example.com/mcp` keep working there. New connections use `https://panel.example.com/acme/mcp`. Without the wildcard record, old links and old AI app connections stop working, so reconnect those apps from Settings › AI and MCP.
 
