@@ -31,6 +31,7 @@ use App\Support\Integrations\Sentry\SentryReleases;
 use App\Support\Machines\MachineMoves;
 use App\Support\Machines\MachinePolicies;
 use App\Support\Otel\AppVariables;
+use App\Support\Updates\PanelPorts;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -42,7 +43,8 @@ class DaemonJobQueue
 
     public const array NEEDS_PLAN = ['deploy', 'release', 'rollback', 'scale', 'service_exec', 'agent_run', 'service_clone', 'database_query', 'serverless_build'];
 
-    private const array READS = ['database_query', 'service_logs', 'service_inspect', 'discover', 'file_list', 'file_read', 'package_updates', 'disk_usage', 'docker_resources', 'image_packages', 'repo_inspect'];
+    /** Jobs that only read something, for a page. */
+    public const array READS = ['database_query', 'service_logs', 'service_inspect', 'discover', 'file_list', 'file_read', 'package_updates', 'disk_usage', 'docker_resources', 'image_packages', 'repo_inspect'];
 
     /** @var list<callable(): void>|null jobs recorded in afterCommit(), sent once it commits */
     private static ?array $deferred = null;
@@ -171,12 +173,12 @@ class DaemonJobQueue
      * Send a job that was held in the panel (a push deploy waiting for the
      * deploy before it) to its machine now.
      */
-    public function release(DaemonJob $record): void
+    public function release(DaemonJob $record, string $line = 'The deploy before it finished: starting now.'): void
     {
         if (! $record->held || $record->state !== 'queued' || $record->command === null) {
             return;
         }
-        $record->forceFill(['held' => false, 'phase' => null, 'log' => [...($record->log ?? []), 'The deploy before it finished: starting now.']])->save();
+        $record->forceFill(['held' => false, 'phase' => null, 'log' => [...($record->log ?? []), $line]])->save();
 
         $reason = self::needsPlan($record->machine, $record->kind)
             ?? ($record->kind === 'deploy' ? MachineMoves::deployRefusal($record->machine, $record->service) : null);
@@ -213,7 +215,7 @@ class DaemonJobQueue
         if (($reason = self::needsPlan($machine, $kind, $job)) !== null) {
             throw new RuntimeException($reason);
         }
-        if (in_array('docker_prune', [$kind, $then['kind'] ?? null], true) && ! MachinePolicies::for($machine)->docker_cleanup) {
+        if ((self::cleansDocker($kind, $job) || ($then !== null && self::cleansDocker($then['kind'], $then['job']))) && ! MachinePolicies::for($machine)->docker_cleanup) {
             throw new RuntimeException(MachinePolicies::KEEPS_DOCKER);
         }
         // Copies of another machine's app change only with that app.
@@ -490,7 +492,12 @@ class DaemonJobQueue
             'trigger' => $trigger,
         ]);
 
-        $read = $this->send($job->machine, $record, $command, how: ['retry' => true]);
+        // It never got the server's ports, so it waits for them again.
+        $sharing = ($job->error['phase'] ?? null) === PanelPorts::PHASE && PanelPorts::canShare($job->machine, $user);
+        if ($sharing) {
+            PanelPorts::hold($record, $user);
+        }
+        $read = $sharing ? null : $this->send($job->machine, $record, $command, how: ['retry' => true]);
         $this->recordActivity($job->machine, $user, $job->kind, $command['job'] ?? [], $job->service, array_filter(['retry' => true, 'trigger' => $trigger]));
         self::recordSecretRead($job->machine, $record, $read, ['retry' => true]);
 
@@ -1085,6 +1092,31 @@ class DaemonJobQueue
     public static function canScanDisk(Machine $machine): bool
     {
         return self::atLeast($machine, (string) config('daemon.disk_usage_since'));
+    }
+
+    /** Whether the daemon says what each app, folder and type of thing takes, and clears what's safe to clear. */
+    public static function canCleanDisk(Machine $machine): bool
+    {
+        return self::atLeast($machine, (string) config('daemon.disk_clean_since'));
+    }
+
+    /** Whether there's a daemon release to update to for that. */
+    public static function cleanDiskReleased(): bool
+    {
+        $latest = DaemonRelease::latest('stable', 'amd64')?->version;
+
+        return $latest !== null && DaemonRelease::compare($latest, (string) config('daemon.disk_clean_since')) >= 0;
+    }
+
+    /**
+     * Whether the job removes images or build cache a machine's policy may keep.
+     *
+     * @param  array<string, mixed>  $job
+     */
+    private static function cleansDocker(string $kind, array $job): bool
+    {
+        return $kind === 'docker_prune'
+            || ($kind === 'disk_clean' && (($job['images'] ?? []) !== [] || ($job['build_cache'] ?? false)));
     }
 
     /** Whether the daemon lists, cleans up and updates container images, and reads their packages. */

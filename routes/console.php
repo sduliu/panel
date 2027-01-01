@@ -23,6 +23,7 @@ if (Edition::selfHosted() && Heartbeat::queueNeedsWorker()) {
 }
 
 Schedule::command('backups:run-due')->hourly()->withoutOverlapping();
+Schedule::command('disks:clean-due')->hourlyAt(33)->withoutOverlapping(30)->onOneServer();
 Schedule::command('projects:tick')->everyMinute()->withoutOverlapping(5);
 Schedule::command('projects:icons')->everyMinute()->withoutOverlapping(5)->onOneServer();
 Schedule::command('moves:tick')->everyMinute()->withoutOverlapping(5);
@@ -38,6 +39,7 @@ Schedule::command('monitors:run')->everyThirtySeconds()->withoutOverlapping(5)->
 Schedule::command('monitors:run --prune')->dailyAt('03:17')->withoutOverlapping();
 Schedule::command('model:prune', ['--model' => [ChatPost::class, PastBackup::class]])->dailyAt('03:29')->withoutOverlapping();
 Schedule::command('machines:watch')->everyMinute()->withoutOverlapping(5);
+Schedule::command('jobs:ask')->everyMinute()->withoutOverlapping(5)->onOneServer();
 Schedule::command('integrations:incidents')->everyMinute()->withoutOverlapping(5);
 Schedule::command('integrations:metrics')->everyMinute()->withoutOverlapping(5)->onOneServer();
 Schedule::command('telemetry:send')->everyMinute()->withoutOverlapping(5)->onOneServer();
